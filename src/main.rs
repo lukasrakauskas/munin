@@ -6,6 +6,7 @@ mod fs;
 mod launcher;
 #[cfg(test)]
 mod launcher_tests;
+mod links;
 mod live;
 #[cfg(test)]
 mod live_tests;

@@ -15,6 +15,8 @@ pub enum Scope {
     Files,
     Actions,
     Find,
+    Link,
+    Backlinks,
 }
 #[derive(Default)]
 pub struct Launcher {
@@ -29,6 +31,7 @@ pub enum Target {
     File(PathBuf),
     Action(Action),
     Match(Range<usize>),
+    Link(PathBuf),
 }
 #[derive(Clone)]
 pub struct ResultRow {
@@ -48,7 +51,11 @@ pub fn open(s: &mut State, scope: Scope) {
     s.input.focused = false;
     s.sync.name_input.focused = false;
     s.sync.pair_input.focused = false;
-    let files = s.find_notes("");
+    let files = if scope == Scope::Backlinks {
+        crate::links::backlinks(s)
+    } else {
+        s.find_notes("")
+    };
     let mut query = TextEdit::new("");
     query.focused = true;
     s.launcher = Launcher {
@@ -119,7 +126,7 @@ fn matches(source: &str, query: &str) -> Vec<Range<usize>> {
 }
 pub fn results(s: &State) -> Vec<ResultRow> {
     let raw = s.launcher.query.text.trim();
-    let (scope, query) = if s.launcher.scope != Scope::Find {
+    let (scope, query) = if matches!(s.launcher.scope, Scope::All | Scope::Files | Scope::Actions) {
         if let Some(q) = raw.strip_prefix('>') {
             (Scope::Actions, q.trim())
         } else if let Some(q) = raw.strip_prefix('/') {
@@ -128,7 +135,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             (s.launcher.scope, raw)
         }
     } else {
-        (Scope::Find, raw)
+        (s.launcher.scope, raw)
     };
     if scope == Scope::Find {
         return matches(&s.edit.text, query)
@@ -167,9 +174,18 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             if let Some(score) = fuzzy(query, &name) {
                 out.push(ResultRow {
                     title: name,
-                    detail: "Markdown note".into(),
+                    detail: match scope {
+                        Scope::Backlinks => "Links to this note",
+                        Scope::Link => "Insert relative Markdown link",
+                        _ => "Markdown note",
+                    }
+                    .into(),
                     hint: "↵".into(),
-                    target: Target::File(path),
+                    target: if scope == Scope::Link {
+                        Target::Link(path)
+                    } else {
+                        Target::File(path)
+                    },
                     enabled: true,
                     score,
                 });
@@ -177,7 +193,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
         }
     }
     let mut actions = Vec::new();
-    if scope != Scope::Files {
+    if matches!(scope, Scope::All | Scope::Actions) {
         for c in commands::registry() {
             if let Some(score) = fuzzy(query, c.title)
                 .into_iter()
@@ -228,6 +244,13 @@ pub fn choose(s: &mut State, index: usize, tx: &mut Tx) {
             live::at(s, 0);
             tx.scroll_to_y("editor-scroll", 0.0);
             tx.focus("input", false);
+        }
+        Target::Link(path) => {
+            let Some(source) = s.current.clone() else {
+                return;
+            };
+            close(s);
+            commands::mutate(s, tx, |doc| crate::links::insert(doc, &source, &path));
         }
         Target::Action(action) => {
             close(s);
@@ -294,10 +317,11 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 .height(44.0)
                 .leading_icon(&glyphs::SEARCH)
                 .label("Search files and actions")
-                .placeholder(if s.launcher.scope == Scope::Find {
-                    "Find in this note…"
-                } else {
-                    "Search notes or actions…  > commands  / files"
+                .placeholder(match s.launcher.scope {
+                    Scope::Find => "Find in this note…",
+                    Scope::Link => "Search notes to link…",
+                    Scope::Backlinks => "Filter linking notes…",
+                    _ => "Search notes or actions…  > commands  / files",
                 })
                 .active_descendant((!rows.is_empty()).then(|| format!("palette-option-{active}")))
                 .on_edit(|s: &mut State| &mut s.launcher.query)
@@ -310,7 +334,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 .build(k)
                 .key("palette-search"),
         );
-    if s.launcher.scope != Scope::Find {
+    if matches!(s.launcher.scope, Scope::All | Scope::Files | Scope::Actions) {
         let mut tabs = row().px(12.0).gap(4.0).h(36.0).center_y();
         for (scope, label) in [
             (Scope::All, "All"),
@@ -354,6 +378,8 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                     "Type to find text in this note"
                 } else if s.launcher.scope == Scope::Find {
                     "No matches in this note"
+                } else if s.launcher.scope == Scope::Backlinks {
+                    "No matching backlinks"
                 } else {
                     "No matching files or actions"
                 },
@@ -452,10 +478,11 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
     );
     Dialog::new(
         "command-palette",
-        if s.launcher.scope == Scope::Find {
-            "Find in note"
-        } else {
-            "Jump to anything"
+        match s.launcher.scope {
+            Scope::Find => "Find in note",
+            Scope::Link => "Insert link to note",
+            Scope::Backlinks => "Backlinks",
+            _ => "Jump to anything",
         },
     )
     .open(true)

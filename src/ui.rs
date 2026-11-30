@@ -303,6 +303,15 @@ fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
     if s.current.is_some() {
         header = header
             .child(
+                Button::new("Backlinks")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(|s: &mut State| {
+                        super::launcher::open(s, super::launcher::Scope::Backlinks)
+                    })
+                    .build(k)
+                    .key("note-backlinks"),
+            )
+            .child(
                 action(&RENAME, "Rename note")
                     .on_press(|s: &mut State| start_dialog(s, "Rename note"))
                     .build(k)

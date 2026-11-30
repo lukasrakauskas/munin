@@ -22,15 +22,7 @@ pub fn reading(source: &str, k: &Kit, width: f32) -> El {
         .scroll_wide(true)
         .tasks_read_only()
         .selectable(false)
-        .on_link_tx(|s: &mut crate::state::State, url, tx| {
-            if (url.starts_with("https://")
-                || url.starts_with("http://")
-                || url.starts_with("mailto:"))
-                && let Err(e) = tx.open_url(url)
-            {
-                s.error = Some(e.to_string());
-            }
-        })
+        .on_link_tx(crate::links::follow)
         .build(k)
         .key("rendered-note")
         .w_full()

@@ -2752,6 +2752,7 @@ dependencies = [
  "futures-util",
  "iroh",
  "iroh-mdns-address-lookup",
+ "percent-encoding",
  "pulldown-cmark",
  "rune",
  "rune-fx",

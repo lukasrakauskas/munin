@@ -23,6 +23,8 @@ pub enum Action {
     Italic,
     Code,
     Link,
+    ExternalLink,
+    Backlinks,
     Checkbox,
     Heading1,
     Heading2,
@@ -110,7 +112,19 @@ pub fn registry() -> Vec<Command> {
         (Rename, "Rename note", None, "change name"),
         (Delete, "Delete note…", None, "remove file confirmation"),
         (Code, "Toggle inline code", None, "format backticks"),
-        (Link, "Insert link", None, "format url markdown"),
+        (
+            Link,
+            "Insert link to note",
+            None,
+            "format internal relative markdown",
+        ),
+        (ExternalLink, "Insert web link", None, "format url markdown"),
+        (
+            Backlinks,
+            "Backlinks",
+            None,
+            "notes linking here references",
+        ),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
         (Heading2, "Heading 2", None, "format section"),
@@ -189,7 +203,7 @@ pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     false
 }
-fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
+pub(crate) fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
     if s.current.is_none() {
         return;
     }
@@ -275,7 +289,12 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Bold => mutate(s, tx, |d| mark(d, "**")),
         Italic => mutate(s, tx, |d| mark(d, "*")),
         Code => mutate(s, tx, |d| mark(d, "`")),
-        Link => mutate(s, tx, |d| {
+        Link => {
+            live::sync_selection(s);
+            launcher::open(s, Scope::Link);
+        }
+        Backlinks => launcher::open(s, Scope::Backlinks),
+        ExternalLink => mutate(s, tx, |d| {
             let (a, b) = d.range();
             let label = if a == b {
                 "link text".into()
