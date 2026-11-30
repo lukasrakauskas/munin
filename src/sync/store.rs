@@ -1,4 +1,5 @@
 //! Durable CRDT and the strictly workspace-relative Markdown materialization boundary.
+use crate::history::{self, Kind};
 use automerge::{
     AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
 };
@@ -450,22 +451,46 @@ impl Store {
                 ));
             }
             let full = self.safe_path(path, true)?;
-            let expected = disk.get(path).map(AsRef::as_ref);
-            verify_before_write(&full, expected)?;
-            if expected.is_some() {
-                atomic(&full, note.text.as_bytes())?;
+            if let Some(previous) = disk.get(path) {
+                history::retain_before(
+                    &self.root,
+                    Kind::Revision,
+                    Path::new(path),
+                    previous.as_bytes(),
+                    || {
+                        verify_before_write(&full, Some(previous))?;
+                        atomic(&full, note.text.as_bytes())
+                    },
+                )?;
             } else {
+                verify_before_write(&full, None)?;
                 let mut file = tempfile::NamedTempFile::new_in(full.parent().unwrap())?;
                 file.write_all(note.text.as_bytes())?;
                 file.as_file().sync_all()?;
                 file.persist_noclobber(&full).map_err(|e| e.error)?;
             }
         }
-        for path in self.manifest.keys() {
-            if !desired.contains_key(path) && disk.contains_key(path) {
+        let remaining_ids: BTreeSet<_> = desired.values().map(|note| &note.id).collect();
+        for (path, old) in &self.manifest {
+            if !desired.contains_key(path)
+                && let Some(previous) = disk.get(path)
+            {
                 let full = self.safe_path(path, false)?;
-                verify_before_write(&full, disk.get(path).map(AsRef::as_ref))?;
-                fs::remove_file(full)?;
+                if remaining_ids.contains(&old.id) {
+                    verify_before_write(&full, Some(previous))?;
+                    fs::remove_file(full)?;
+                } else {
+                    history::retain_before(
+                        &self.root,
+                        Kind::Deleted,
+                        Path::new(path),
+                        previous.as_bytes(),
+                        || {
+                            verify_before_write(&full, Some(previous))?;
+                            fs::remove_file(full)
+                        },
+                    )?;
+                }
             }
         }
         let next_base = self.snapshot();

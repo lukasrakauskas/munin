@@ -75,7 +75,11 @@ Choose a palette in **Settings → General → Appearance**. Changes apply immed
 
 Right-click the sidebar or its entries for file/folder/workspace actions. Context actions target the clicked entry, not whichever note is active. Folder deletion is confirmation-gated and **empty-only**, including hidden non-Markdown files. The sidebar reserves native traffic-light space on macOS; hiding it moves header controls clear of the buttons, and fullscreen reclaims the space.
 
-Changes save after a pause and before switching files. Disk conflicts preserve your buffer instead of knowingly overwriting external edits. Failed saves on close attempt a local recovery copy. Workspace, current note and appearance are remembered; launcher recents are session-local. Rename actions update recent paths too.
+Changes save after a pause and before switching files. Munin checkpoints unsaved edits locally and offers to restore or discard them after an interruption. If the original file changed or disappeared, use **Review disk changes** and **Save a copy** to keep working. Workspace, current note and appearance are remembered. Launcher recents are session-local and update when notes are renamed.
+
+Open **Note history** from the launcher to preview, copy, or restore earlier Markdown. **Recently deleted** lets you restore deleted notes to their original paths or choose new paths. Restored notes and revisions sync like ordinary changes when device sync is on.
+
+On each device, Munin keeps the latest 25 saved revisions per note path. Deleted-note copies stay until restored or cleared. Use **Clear workspace history** to permanently remove these copies from this device. Sync's merge history and other devices' local copies are stored separately.
 
 ## Your notes, on your devices
 
