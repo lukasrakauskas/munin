@@ -16,9 +16,17 @@ This is native **block-level** live preview, not a complete clone of Obsidian/Co
 
 Code previews include a **Copy** button for fenced and indented snippets, including snippets inside quotes/lists. It copies the displayed code without the fences and does not enter edit mode. [Code-copy preview](docs/images/markdown-copy-dark.png).
 
-Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Task checkboxes are rendered read-only; use the palette's **Toggle task checkbox** action or edit their Markdown.
+Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Click a rendered task checkbox to update its Markdown. Undo restores its previous state. Choose **Workspace tasks** in the launcher to find open tasks by text or note path, then select a task to jump to its marker.
 
 [Dark live preview](docs/images/workspace-dark.png) · [Table editing](docs/images/live-table-edit.png) · [Narrow layout](docs/images/workspace-narrow.png) · [Sample note](docs/examples/rendered-note.md)
+
+## Image attachments
+
+Paste a screenshot into an open note or choose **Insert image…** from the launcher. Munin copies still PNG and JPEG images into `.munin-attachments/` and inserts a relative Markdown reference. Remote URLs are never downloaded. A broken-image icon and the alt text appear if the copy is missing or unreadable.
+
+Images can be up to 8 MiB and 4096 × 4096 pixels. A workspace can retain up to 256 image copies or 32 MiB of image data. The reading view decodes up to 64 megapixels of images per note. Paired devices running attachment-capable versions exchange referenced images over the same authenticated connection as the notes. Older versions still sync Markdown and show the image's alt text.
+
+Inserting a replacement creates a new copy, unless the same image already exists. Editing or removing the reference leaves the old copy on disk. Remove unused copies from `.munin-attachments/` when you no longer need them. A missing copy can arrive on the next sync from a peer that still has it and shares a note referencing it.
 
 ## Jump between files and actions
 
@@ -27,6 +35,10 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 ![Command palette](docs/images/command-palette-dark.png)
 
 **Ctrl/Cmd+O** is a file-only quick switcher with recent notes first. **Ctrl/Cmd+P** opens actions. **Ctrl/Cmd+F** searches the current unsaved note and jumps to the selected match. The palette includes formatting, headings, links, task checkboxes, note/folder creation, rename/delete, workspace selection, appearance, refresh and undo/redo. Actions unavailable in the current workspace are disabled.
+
+**Ctrl/Cmd+Shift+F** or the launcher's **Content** tab searches text across workspace notes, including unsaved edits to the current note. Each result shows the note's path and matching context. Press Enter or click a result to jump to the match. Search runs locally and refreshes while open so external edits, renames and deletions appear.
+
+Choose **Find and replace** from workspace search or the command palette. Enter literal, case-sensitive text and choose **Preview** to see the before and after snippets in saved notes. Use each checkbox to include or exclude a match or a whole file. **Apply selected** reports which notes changed and which could not be updated. Save any open edits before previewing that note. If a file changed since the preview, review a fresh preview before applying replacements to it. Leave **Replace with** empty to remove the matching text.
 
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
@@ -44,6 +56,7 @@ Choose **Insert link to note** in the launcher to search workspace notes and ins
 | Ctrl/Cmd+P | Command palette |
 | Ctrl/Cmd+O | Quick switcher |
 | Ctrl/Cmd+F | Find in note |
+| Ctrl/Cmd+Shift+F | Search workspace |
 | Ctrl/Cmd+, | Settings and device sync |
 | Ctrl/Cmd+N | New note |
 | Ctrl/Cmd+S | Save |
@@ -71,7 +84,11 @@ Choose a palette in **Settings → General → Appearance**. Changes apply immed
 
 Right-click the sidebar or its entries for file/folder/workspace actions. Context actions target the clicked entry, not whichever note is active. Folder deletion is confirmation-gated and **empty-only**, including hidden non-Markdown files. The sidebar reserves native traffic-light space on macOS; hiding it moves header controls clear of the buttons, and fullscreen reclaims the space.
 
-Changes save after a pause and before switching files. Disk conflicts preserve your buffer instead of knowingly overwriting external edits. Failed saves on close attempt a local recovery copy. Workspace, current note and appearance are remembered; launcher recents are session-local. Rename actions update recent paths too.
+Changes save after a pause and before switching files. Munin checkpoints unsaved edits locally and offers to restore or discard them after an interruption. If the original file changed or disappeared, use **Review disk changes** and **Save a copy** to keep working. Workspace, current note and appearance are remembered. Launcher recents are session-local and update when notes are renamed.
+
+Open **Note history** from the launcher to preview, copy, or restore earlier Markdown. **Recently deleted** lets you restore deleted notes to their original paths or choose new paths. Restored notes and revisions sync like ordinary changes when device sync is on.
+
+On each device, Munin keeps the latest 25 saved revisions per note path. Deleted-note copies stay until restored or cleared. Use **Clear workspace history** to permanently remove these copies from this device. Sync's merge history and other devices' local copies are stored separately.
 
 ## Your notes, on your devices
 
@@ -107,7 +124,7 @@ No account or hosted document service is required. **Automerge** merges concurre
 - iroh's default public relays and address discovery can observe connection metadata. Relays cannot read note contents. Notes, private keys and CRDT history are **not encrypted at rest**.
 - Private local state lives in `.munin-sync/`, excluded from the browser and sync. **Never copy that directory to a different device**; pair it instead. On Unix the directory is owner-only and newly created metadata files are private. Only one Munin process can sync a given workspace.
 - This is sync, **not a backup**: deletions propagate and history can include deleted text. Back up your workspace separately. If metadata is damaged, pause sync, close Munin and back up the Markdown files **and** `.munin-sync` before repairing/restoring it. Resetting metadata creates a new identity/history and requires re-pairing; do not reset one peer casually.
-- Markdown only: attachments, empty folders, symlinks and nonportable paths are not synced. Limits: 8 MiB per note, 32 MiB total note text / saved sync history, 10,000 note records including tombstones, and 64 approved devices. Over-limit or unsafe inputs show errors rather than being silently skipped.
+- Sync covers Markdown and referenced Munin image attachments. Empty folders, symlinks and nonportable paths stay local. Markdown limits: 8 MiB per note, 32 MiB total note text / saved sync history, 10,000 note records including tombstones, and 64 approved devices. Over-limit or unsafe inputs show errors rather than being silently skipped.
 - Incoming changes preserve buffered edits, but reset the current note's stale undo history when its source changes remotely. Both apps must run at overlapping times; sync does not continue after closing Munin.
 
 ## Run and develop
