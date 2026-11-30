@@ -23,6 +23,7 @@ pub enum Action {
     Italic,
     Code,
     Link,
+    Image,
     Checkbox,
     Heading1,
     Heading2,
@@ -127,6 +128,7 @@ pub fn registry() -> Vec<Command> {
         ),
         (Code, "Toggle inline code", None, "format backticks"),
         (Link, "Insert link", None, "format url markdown"),
+        (Image, "Insert image…", None, "attach local file screenshot"),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
         (Heading2, "Heading 2", None, "format section"),
@@ -205,7 +207,7 @@ pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     false
 }
-fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
+pub(super) fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
     if s.current.is_none() {
         return;
     }
@@ -304,6 +306,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             let start = a + label.len() + 3;
             d.set_selection(start, start + 3);
         }),
+        Image => crate::attachments::choose(s, tx),
         DeleteLine => mutate(s, tx, |d| {
             let (a, b) = line(d);
             d.set_selection(a, b);

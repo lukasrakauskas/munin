@@ -20,6 +20,14 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 
 [Dark live preview](docs/images/workspace-dark.png) · [Table editing](docs/images/live-table-edit.png) · [Narrow layout](docs/images/workspace-narrow.png) · [Sample note](docs/examples/rendered-note.md)
 
+## Image attachments
+
+Paste a screenshot into an open note or choose **Insert image…** from the launcher. Munin copies still PNG and JPEG images into `.munin-attachments/` and inserts a relative Markdown reference. Remote URLs are never downloaded. A broken-image icon and the alt text appear if the copy is missing or unreadable.
+
+Images can be up to 8 MiB and 4096 × 4096 pixels. A workspace can retain up to 256 image copies or 32 MiB of image data. The reading view decodes up to 64 megapixels of images per note. Paired devices running attachment-capable versions exchange referenced images over the same authenticated connection as the notes. Older versions still sync Markdown and show the image's alt text.
+
+Inserting a replacement creates a new copy, unless the same image already exists. Editing or removing the reference leaves the old copy on disk. Remove unused copies from `.munin-attachments/` when you no longer need them. A missing copy can arrive on the next sync from a peer that still has it and shares a note referencing it.
+
 ## Jump between files and actions
 
 **Ctrl/Cmd+K** opens the combined launcher. Search by name or fuzzy initials, use ↑/↓ and Enter, or click a result. The **All**, **Files** and **Actions** tabs filter the list; prefix a query with `>` for actions or `/` for files. Shortcuts appear beside commands. Escape or an outside click dismisses the palette and returns editor focus.
@@ -107,7 +115,7 @@ No account or hosted document service is required. **Automerge** merges concurre
 - iroh's default public relays and address discovery can observe connection metadata. Relays cannot read note contents. Notes, private keys and CRDT history are **not encrypted at rest**.
 - Private local state lives in `.munin-sync/`, excluded from the browser and sync. **Never copy that directory to a different device**; pair it instead. On Unix the directory is owner-only and newly created metadata files are private. Only one Munin process can sync a given workspace.
 - This is sync, **not a backup**: deletions propagate and history can include deleted text. Back up your workspace separately. If metadata is damaged, pause sync, close Munin and back up the Markdown files **and** `.munin-sync` before repairing/restoring it. Resetting metadata creates a new identity/history and requires re-pairing; do not reset one peer casually.
-- Markdown only: attachments, empty folders, symlinks and nonportable paths are not synced. Limits: 8 MiB per note, 32 MiB total note text / saved sync history, 10,000 note records including tombstones, and 64 approved devices. Over-limit or unsafe inputs show errors rather than being silently skipped.
+- Sync covers Markdown and referenced Munin image attachments. Empty folders, symlinks and nonportable paths stay local. Markdown limits: 8 MiB per note, 32 MiB total note text / saved sync history, 10,000 note records including tombstones, and 64 approved devices. Over-limit or unsafe inputs show errors rather than being silently skipped.
 - Incoming changes preserve buffered edits, but reset the current note's stale undo history when its source changes remotely. Both apps must run at overlapping times; sync does not continue after closing Munin.
 
 ## Run and develop

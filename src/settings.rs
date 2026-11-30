@@ -223,7 +223,7 @@ fn privacy(k: &Kit) -> El {
         .child(section(k).child(title("Trust belongs to each device",k))
             .child(paragraph("Pairing grants access to the selected Markdown workspace and retained history. Removing a device stops access here; it cannot erase copies already received or revoke another device’s trust. Remove a lost device everywhere. Discovery is not automatic authorization.",k)))
         .child(section(k).child(title("Your files stay yours",k))
-            .child(paragraph("Only Markdown syncs—not attachments or empty folders. Both apps need to be open at overlapping times. Sync is not a backup. Local notes, private keys and CRDT history are not encrypted at rest.",k))
+            .child(paragraph("Markdown and referenced Munin image attachments sync. Empty folders stay local. Both apps need to be open at overlapping times. Sync is not a backup. Local notes, private keys and CRDT history are not encrypted at rest.",k))
             .child(paragraph("Private state lives in .munin-sync. Never copy that folder to another device; pair it instead. Back up both the Markdown workspace and metadata before repairing or resetting history.",k)))
 }
 pub fn view(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
