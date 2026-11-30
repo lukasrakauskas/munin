@@ -1,4 +1,4 @@
-//! Workspace-local sync lifecycle and the UI-thread file/buffer bridge.
+//! Workspace-local sync lifecycle and the editor bridge to the network and disk workers.
 #[cfg(test)]
 mod authorization_tests;
 mod discovery;
@@ -15,6 +15,7 @@ mod safety_tests;
 pub mod store;
 #[cfg(test)]
 mod tests;
+mod workspace;
 
 use crate::{
     live,
@@ -35,9 +36,11 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use store::{Store, err};
+use store::err;
+use workspace::{BufferBase, BufferEdit, Completed, Reconcile, View, Workspace};
 
 #[derive(Serialize, Deserialize)]
 struct Config {
@@ -46,22 +49,19 @@ struct Config {
     name: String,
     peers: Vec<Peer>,
 }
-struct BufferBase {
-    path: String,
-    id: String,
-    snapshot: Vec<u8>,
-    applied: Option<String>,
-}
 #[derive(Default)]
 pub struct Sync {
     root: Option<PathBuf>,
     config: Option<Config>,
     load_failed: bool,
-    pub store: Option<Store>,
+    workspace: Option<Workspace>,
+    view: Option<Arc<View>>,
+    in_flight: Option<mpsc::Receiver<Completed>>,
+    active_needs_update: bool,
     pub(super) worker: Option<Worker>,
     buffer: Option<BufferBase>,
     pub pending: Vec<Vec<u8>>,
-    sent: Vec<u8>,
+    sent: Arc<[u8]>,
     pub ready: bool,
     pub error: Option<String>,
     pub file_error: Option<String>,
@@ -127,7 +127,7 @@ impl Sync {
         this
     }
     pub fn enabled(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| c.enabled) && self.store.is_some()
+        self.config.as_ref().is_some_and(|c| c.enabled) && self.workspace.is_some()
     }
     pub fn peers(&self) -> &[Peer] {
         self.config.as_ref().map_or(&[], |c| c.peers.as_slice())
@@ -170,8 +170,8 @@ impl Sync {
         self.nearby_devices.clear();
         self.requests.clear();
         self.accepted_requests.clear();
-        if let (Some(config), Some(store)) = (&self.config, &mut self.store) {
-            self.sent = store.snapshot();
+        if let (Some(config), Some(view)) = (&self.config, &self.view) {
+            self.sent = view.snapshot.clone();
             self.worker = Some(Worker::start(
                 config.secret,
                 config.name.clone(),
@@ -191,11 +191,10 @@ impl Sync {
                 .root
                 .as_ref()
                 .ok_or_else(|| err("Open a workspace before enabling sync"))?;
-            if self.store.is_none() {
-                let mut store = Store::open(root)?;
-                store.scan()?;
-                store.materialize()?;
-                self.store = Some(store);
+            if self.workspace.is_none() {
+                let (worker, view) = Workspace::start(root.clone())?;
+                self.workspace = Some(worker);
+                self.view = Some(view);
             }
             if self.config.is_none() {
                 let name = std::env::var("HOSTNAME")
@@ -216,7 +215,10 @@ impl Sync {
             self.start_worker();
         } else {
             self.worker = None;
-            self.store = None;
+            self.workspace = None;
+            self.view = None;
+            self.in_flight = None;
+            self.active_needs_update = false;
             self.buffer = None;
             self.ready = false;
             self.invitation = None;
@@ -468,23 +470,154 @@ impl Sync {
     }
 }
 
-pub fn capture(s: &mut State) {
-    if let (Some(path), Some(store)) = (&s.current, &mut s.sync.store) {
-        let path = path_id(path);
-        if let Ok(notes) = store.notes()
-            && let Some(note) = notes.get(&path)
-        {
-            s.sync.buffer = Some(BufferBase {
-                path,
+impl Sync {
+    fn request(&mut self, s: &State, explicit: bool) -> io::Result<mpsc::Receiver<Completed>> {
+        let workspace = self.workspace.as_ref().ok_or_else(workspace::stopped)?;
+        // A previous request may have committed a branch before a materialization error.
+        // Use that branch as the retry baseline, even if the user has since undone the edit.
+        let applied = self
+            .buffer
+            .as_ref()
+            .and_then(|base| base.applied.as_deref());
+        let edit = (s.current.is_some()
+            && (s.edit.text != s.saved || applied.is_some_and(|text| text != s.edit.text)))
+        .then(|| BufferEdit {
+            text: s.edit.text.clone(),
+            base: self.buffer.clone(),
+        });
+        workspace.request(Reconcile {
+            explicit,
+            edit,
+            remote: std::mem::take(&mut self.pending),
+        })
+    }
+
+    fn apply(&mut self, s: &mut State, completed: Completed) -> io::Result<()> {
+        let Completed { view, edit, result } = completed;
+        let applied = edit.as_ref().is_some_and(|edit| {
+            edit.base.as_ref().and_then(|base| base.applied.as_deref()) == Some(&edit.text)
+        });
+        let submitted = edit
+            .as_ref()
+            .map_or(s.saved.as_str(), |edit| edit.text.as_str());
+        let advanced = s.edit.text != submitted;
+        if applied {
+            let edit = edit.unwrap();
+            if result.is_ok() && advanced {
+                // Edits made while the worker ran descend from this submitted text.
+                s.saved = edit.text;
+            }
+            self.buffer = edit.base;
+        }
+        result?;
+        let changed = self
+            .view
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, &view));
+        let files_changed = self
+            .view
+            .as_ref()
+            .is_some_and(|previous| changed && previous.notes.keys().ne(view.notes.keys()));
+        self.view = Some(view.clone());
+
+        self.active_needs_update |= changed || applied;
+        if !advanced && self.active_needs_update {
+            self.apply_active(s, &view);
+            self.active_needs_update = false;
+            self.revision = self.revision.wrapping_add(1);
+        }
+        if files_changed {
+            s.refresh()?;
+        }
+        if !Arc::ptr_eq(&self.sent, &view.snapshot) {
+            if let Some(worker) = &self.worker {
+                worker
+                    .commands
+                    .send(Command::Snapshot(view.snapshot.clone()))
+                    .map_err(|_| err("Sync worker stopped; pause and re-enable to retry"))?;
+            }
+            self.sent = view.snapshot.clone();
+        }
+        if files_changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn apply_active(&mut self, s: &mut State, view: &View) {
+        let Some(current) = &s.current else {
+            self.buffer = None;
+            return;
+        };
+        let active = self
+            .buffer
+            .as_ref()
+            .and_then(|base| view.notes.iter().find(|(_, note)| note.id == base.id))
+            .or_else(|| view.notes.get_key_value(&path_id(current)));
+        if let Some((path, note)) = active {
+            s.current = Some(PathBuf::from(path));
+            if s.edit.text != note.text {
+                let anchor = boundary(&note.text, s.edit.anchor);
+                let focus = boundary(&note.text, s.edit.focus);
+                let was_editing = s.live.range.is_some();
+                let focused = s.edit.focused || s.live.edit.focused;
+                s.edit = TextEdit::new(&note.text);
+                s.edit.set_selection(anchor, focus);
+                s.edit.focused = focused && !s.settings;
+                s.live = live::LiveEditor::default();
+                if was_editing && focused && !s.settings && !s.launcher.open && s.dialog.is_none() {
+                    live::at(s, focus);
+                }
+            }
+            s.saved = note.text.clone();
+            self.buffer = Some(BufferBase {
+                path: path.clone(),
                 id: note.id.clone(),
-                snapshot: store.snapshot(),
+                snapshot: view.snapshot.clone(),
                 applied: None,
             });
+        } else {
+            s.current = None;
+            s.edit = TextEdit::new("");
+            s.live = live::LiveEditor::default();
+            s.saved.clear();
+            self.buffer = None;
         }
-    } else {
-        s.sync.buffer = None;
+        s.changed_at = None;
+    }
+
+    fn drain_events(&mut self) -> io::Result<()> {
+        if self.events()? {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn snapshot(&self) -> &[u8] {
+        &self.view.as_ref().unwrap().snapshot
     }
 }
+
+pub fn capture(s: &mut State) {
+    s.sync.active_needs_update = false;
+    s.sync.buffer = s
+        .current
+        .as_ref()
+        .zip(s.sync.view.as_ref())
+        .and_then(|(path, view)| {
+            let path = path_id(path);
+            let note = view.notes.get(&path)?;
+            s.sync.active_needs_update = note.text != s.saved;
+            Some(BufferBase {
+                path,
+                id: note.id.clone(),
+                snapshot: view.snapshot.clone(),
+                applied: None,
+            })
+        });
+}
+
 fn boundary(text: &str, byte: usize) -> usize {
     let mut byte = byte.min(text.len());
     while !text.is_char_boundary(byte) {
@@ -492,123 +625,89 @@ fn boundary(text: &str, byte: usize) -> usize {
     }
     byte
 }
-/// Flush local disk/buffer changes before merging remote histories. Failed writes retain the buffer.
-pub fn flush(s: &mut State) -> io::Result<()> {
-    let mut sync = std::mem::take(&mut s.sync);
-    let result = (|| -> io::Result<()> {
-        if sync.events()? {
-            sync.revision = sync.revision.wrapping_add(1);
-        }
-        let Some(store) = &mut sync.store else {
-            return Ok(());
-        };
-        let old = store.notes()?;
-        let dirty = s.current.is_some() && s.edit.text != s.saved;
-        store.scan()?;
-        if dirty {
-            let base = sync.buffer.as_mut().ok_or_else(|| {
-                err("No sync baseline for this buffer; your edits remain in the editor")
-            })?;
-            if base.applied.as_deref() != Some(&s.edit.text) {
-                base.snapshot = store.edit_from(&base.snapshot, &base.path, &s.edit.text)?;
-                base.applied = Some(s.edit.text.clone());
-            }
-        }
-        while let Some(bytes) = sync.pending.first() {
-            store.merge(bytes)?;
-            sync.pending.remove(0);
-        }
-        store.materialize()?;
-        let notes = store.notes()?;
-        if s.current.is_some() {
-            let active = sync
-                .buffer
-                .as_ref()
-                .and_then(|b| notes.iter().find(|(_, n)| n.id == b.id))
-                .or_else(|| {
-                    s.current
-                        .as_ref()
-                        .and_then(|p| notes.get_key_value(&path_id(p)))
-                });
-            if let Some((path, note)) = active {
-                s.current = Some(PathBuf::from(path));
-                if s.edit.text != note.text {
-                    let anchor = boundary(&note.text, s.edit.anchor);
-                    let focus = boundary(&note.text, s.edit.focus);
-                    let was_editing = s.live.range.is_some();
-                    let focused = s.edit.focused || s.live.edit.focused;
-                    s.edit = TextEdit::new(&note.text);
-                    s.edit.set_selection(anchor, focus);
-                    s.edit.focused = focused && !s.settings;
-                    s.live = live::LiveEditor::default();
-                    if was_editing
-                        && focused
-                        && !s.settings
-                        && !s.launcher.open
-                        && s.dialog.is_none()
-                    {
-                        live::at(s, focus);
-                    }
-                }
-                s.saved = note.text.clone();
-                s.changed_at = None;
-                sync.buffer = Some(BufferBase {
-                    path: path.clone(),
-                    id: note.id.clone(),
-                    snapshot: store.snapshot(),
-                    applied: None,
-                });
-            } else {
-                s.current = None;
-                s.edit = TextEdit::new("");
-                s.live = live::LiveEditor::default();
-                s.saved.clear();
-                sync.buffer = None;
-            }
-        }
-        if old.keys().ne(notes.keys()) {
-            s.refresh()?;
-        }
-        let snapshot = store.snapshot();
-        if snapshot != sync.sent {
-            if let Some(worker) = &sync.worker {
-                worker
-                    .commands
-                    .send(Command::Snapshot(snapshot.clone()))
-                    .map_err(|_| err("Sync worker stopped; pause and re-enable to retry"))?;
-            }
-            sync.sent = snapshot;
+
+/// Wait for a background operation before an in-app filesystem mutation.
+pub fn settle(s: &mut State) -> io::Result<()> {
+    if s.sync.in_flight.is_none() {
+        return Ok(());
+    }
+    with_sync(s, |s, sync| {
+        if let Some(in_flight) = sync.in_flight.take() {
+            let done = in_flight.recv().map_err(|_| workspace::stopped())?;
+            sync.apply(s, done)?;
         }
         Ok(())
-    })();
+    })
+}
+
+/// Explicit saves and note switches wait for the ordered disk worker.
+pub fn flush(s: &mut State) -> io::Result<()> {
+    with_sync(s, |s, sync| {
+        // Retry a failed periodic request through this explicit save. The worker
+        // retains remote histories and apply() retains any committed buffer branch.
+        if let Some(in_flight) = sync.in_flight.take() {
+            let done = in_flight.recv().map_err(|_| workspace::stopped())?;
+            let _ = sync.apply(s, done);
+        }
+        sync.drain_events()?;
+        if sync.workspace.is_some() {
+            let completed = sync
+                .request(s, true)?
+                .recv()
+                .map_err(|_| workspace::stopped())?;
+            sync.apply(s, completed)?;
+        }
+        Ok(())
+    })
+}
+
+fn with_sync(
+    s: &mut State,
+    operation: impl FnOnce(&mut State, &mut Sync) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut sync = std::mem::take(&mut s.sync);
+    let result = operation(s, &mut sync);
     sync.file_error = result.as_ref().err().map(ToString::to_string);
     s.sync = sync;
     result
 }
+
 pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     if !s.sync.enabled() {
         return false;
     }
-    tx.wake_after(Duration::from_millis(500));
-    if s.sync
-        .last_poll
-        .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
-    {
-        return false;
-    }
-    s.sync.last_poll = Some(Instant::now());
-    let before = (
-        s.sync.revision,
+    let before = s.sync.revision;
+    let errors = (
         s.sync.file_error.clone(),
         s.sync.peer_config_error.clone(),
-        s.sync.last_success,
-        s.sync.invitation.is_some(),
         s.sync.error.clone(),
-        s.sync.ready,
-        s.edit.text.clone(),
     );
     let previous_success = s.sync.success.as_ref().map(|v| v.sequence);
-    let _ = flush(s);
+    let completed = s.sync.in_flight.as_ref().and_then(|r| match r.try_recv() {
+        Ok(done) => Some(Ok(done)),
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(workspace::stopped())),
+        Err(mpsc::TryRecvError::Empty) => None,
+    });
+    if let Some(completed) = completed {
+        s.sync.in_flight = None;
+        let _ = with_sync(s, |s, sync| sync.apply(s, completed?));
+    }
+    const POLL_INTERVAL: Duration = Duration::from_millis(500);
+    let elapsed = s.sync.last_poll.map_or(POLL_INTERVAL, |t| t.elapsed());
+    if elapsed >= POLL_INTERVAL && s.sync.in_flight.is_none() {
+        s.sync.last_poll = Some(Instant::now());
+        let mut sync = std::mem::take(&mut s.sync);
+        match sync.drain_events().and_then(|()| sync.request(s, false)) {
+            Ok(receiver) => sync.in_flight = Some(receiver),
+            Err(error) => sync.file_error = Some(error.to_string()),
+        }
+        s.sync = sync;
+    }
+    tx.wake_after(if s.sync.in_flight.is_some() {
+        Duration::from_millis(25)
+    } else {
+        POLL_INTERVAL.saturating_sub(elapsed)
+    });
     if s.settings
         && s.settings_tab == crate::settings::Tab::Sync
         && previous_success != s.sync.success.as_ref().map(|v| v.sequence)
@@ -616,15 +715,11 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
         tx.scroll_to_y("settings-scroll", 0.0);
     }
     (s.settings && !s.sync.requests.is_empty())
-        || before
+        || before != s.sync.revision
+        || errors
             != (
-                s.sync.revision,
                 s.sync.file_error.clone(),
                 s.sync.peer_config_error.clone(),
-                s.sync.last_success,
-                s.sync.invitation.is_some(),
                 s.sync.error.clone(),
-                s.sync.ready,
-                s.edit.text.clone(),
             )
 }

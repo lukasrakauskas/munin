@@ -228,6 +228,7 @@ impl State {
         Ok(())
     }
     pub fn create_folder(&mut self, name: &str) -> io::Result<()> {
+        crate::sync::settle(self)?;
         let rel = self.destination(name, false)?;
         std::fs::create_dir(self.workspace.as_ref().unwrap().join(rel))?;
         self.refresh()
@@ -264,6 +265,7 @@ impl State {
         Ok(full)
     }
     pub fn rename_entry(&mut self, entry: &Path, name: &str) -> io::Result<()> {
+        crate::sync::settle(self)?;
         let source = self.checked_entry(entry)?;
         if name.is_empty()
             || Path::new(name).components().count() != 1
@@ -320,6 +322,7 @@ impl State {
         self.refresh()
     }
     pub fn delete_entry(&mut self, entry: &Path) -> io::Result<()> {
+        crate::sync::settle(self)?;
         let full = self.checked_entry(entry)?;
         if self.current.as_deref() == Some(entry) {
             return self.delete_current();

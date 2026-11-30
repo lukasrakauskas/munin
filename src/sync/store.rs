@@ -9,6 +9,8 @@ use std::{
     fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
 };
 
 pub const META: &str = ".munin-sync";
@@ -36,8 +38,44 @@ pub struct Store {
     base: Vec<u8>,
     materialized_heads: Vec<automerge::ChangeHash>,
     manifest: BTreeMap<String, Note>,
-    observed: Option<BTreeMap<String, String>>,
+    observed: Option<DiskContents>,
+    disk_cache: BTreeMap<String, CachedFile>,
     _lock: fs::File,
+}
+
+type DiskContents = BTreeMap<String, Arc<str>>;
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: u64,
+}
+
+impl FileStamp {
+    fn read(meta: &fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+
+        Ok(Self {
+            modified: meta.modified()?,
+            len: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            #[cfg(windows)]
+            created: meta.creation_time(),
+        })
+    }
+}
+
+struct CachedFile {
+    stamp: FileStamp,
+    text: Arc<str>,
 }
 
 pub fn validate_path(path: &str) -> io::Result<()> {
@@ -142,6 +180,7 @@ impl Store {
             materialized_heads,
             manifest: state.manifest,
             observed: None,
+            disk_cache: BTreeMap::new(),
             _lock: lock,
         };
         store.notes()?;
@@ -152,6 +191,9 @@ impl Store {
     }
     pub fn snapshot(&mut self) -> Vec<u8> {
         self.doc.save()
+    }
+    pub(super) fn heads(&mut self) -> Vec<automerge::ChangeHash> {
+        self.doc.get_heads()
     }
     fn persist(&mut self) -> io::Result<()> {
         let state = DiskState {
@@ -198,7 +240,7 @@ impl Store {
             Ok(AutoCommit::load(&self.base).map_err(err)?.fork())
         }
     }
-    fn read_disk(&self) -> io::Result<BTreeMap<String, String>> {
+    fn read_disk(&mut self, reread: bool) -> io::Result<DiskContents> {
         let files = crate::fs::scan_workspace(&self.root)?;
         if files.len() > MAX_NOTES {
             return Err(err("Sync supports at most 10,000 Markdown notes"));
@@ -214,32 +256,65 @@ impl Store {
             } else {
                 path.to_owned()
             };
-            validate_path(&path)?;
             let full = self.safe_path(&path, false)?;
-            if fs::metadata(&full)?.len() > MAX_NOTE as u64 {
+            let stamp = FileStamp::read(&fs::metadata(&full)?)?;
+            if stamp.len > MAX_NOTE as u64 {
                 return Err(err("A note exceeds the 8 MiB sync limit"));
             }
-            let text = fs::read_to_string(full)?;
+            let text = match self.disk_cache.get(&path) {
+                Some(cached) if !reread && cached.stamp == stamp => cached.text.clone(),
+                _ => {
+                    let text: Arc<str> = fs::read_to_string(&full)?.into();
+                    if FileStamp::read(&fs::metadata(&full)?)? != stamp {
+                        return Err(err(
+                            "Files changed during sync; retrying without overwriting them",
+                        ));
+                    }
+                    self.disk_cache.insert(
+                        path.clone(),
+                        CachedFile {
+                            stamp,
+                            text: text.clone(),
+                        },
+                    );
+                    text
+                }
+            };
             total += text.len();
             if total > MAX_BYTES {
                 return Err(err("Workspace text exceeds the 32 MiB sync limit"));
             }
             result.insert(path, text);
         }
+        self.disk_cache.retain(|path, _| result.contains_key(path));
         Ok(result)
     }
     pub fn scan(&mut self) -> io::Result<()> {
+        self.scan_cached(true).map(|_| ())
+    }
+    pub(super) fn scan_cached(&mut self, reread: bool) -> io::Result<bool> {
+        let disk = self.read_disk(reread)?;
+        if self.manifest.len() == disk.len()
+            && self.manifest.iter().all(|(path, note)| {
+                disk.get(path)
+                    .is_some_and(|text| text.as_ref() == note.text)
+            })
+        {
+            self.observed = Some(disk);
+            return Ok(false);
+        }
         let mut candidate = self.doc.clone();
         let desired = self.notes()?;
         for path in self.manifest.keys().chain(desired.keys()) {
             self.safe_path(path, false)?;
         }
-        let disk = self.read_disk()?;
         let mut branch = self.branch()?;
         let mut renamed = BTreeSet::new();
         for (path, old) in &self.manifest {
             if let Some(text) = disk.get(path) {
-                if text != &old.text && desired.get(path).is_none_or(|n| &n.text != text) {
+                if text.as_ref() != old.text
+                    && desired.get(path).is_none_or(|n| n.text != text.as_ref())
+                {
                     edit(&mut branch, &old.id, text)?;
                 }
             } else {
@@ -248,7 +323,7 @@ impl Store {
                     .filter(|(p, text)| {
                         !self.manifest.contains_key(*p)
                             && !desired.contains_key(*p)
-                            && *text == &old.text
+                            && text.as_ref() == old.text
                             && !renamed.contains(*p)
                     })
                     .collect();
@@ -270,7 +345,7 @@ impl Store {
                 continue;
             }
             if let Some(existing) = desired.get(path) {
-                if &existing.text != text {
+                if existing.text != text.as_ref() {
                     edit(&mut candidate, &existing.id, text)?;
                 }
                 continue;
@@ -287,7 +362,7 @@ impl Store {
         candidate.merge(&mut branch).map_err(err)?;
         self.commit(candidate)?;
         self.observed = Some(disk);
-        Ok(())
+        Ok(true)
     }
     pub fn edit_from(&mut self, base: &[u8], path: &str, text: &str) -> io::Result<Vec<u8>> {
         let mut branch = AutoCommit::load(base).map_err(err)?.fork();
@@ -328,8 +403,14 @@ impl Store {
         Ok(full)
     }
     pub fn materialize(&mut self) -> io::Result<()> {
+        self.materialize_disk(true)
+    }
+    pub(super) fn materialize_cached(&mut self) -> io::Result<()> {
+        self.materialize_disk(false)
+    }
+    fn materialize_disk(&mut self, reread: bool) -> io::Result<()> {
         let desired = self.notes()?;
-        let disk = self.read_disk()?;
+        let disk = self.read_disk(reread)?;
         if let Some(observed) = &self.observed
             && observed != &disk
         {
@@ -339,8 +420,9 @@ impl Store {
         }
         if self.observed.is_none() {
             for (path, old) in &self.manifest {
-                if disk.get(path) != Some(&old.text)
-                    && disk.get(path) != desired.get(path).map(|n| &n.text)
+                if disk.get(path).map(AsRef::as_ref) != Some(old.text.as_str())
+                    && disk.get(path).map(AsRef::as_ref)
+                        != desired.get(path).map(|n| n.text.as_str())
                 {
                     return Err(err(
                         "Local changes need scanning before remote materialization",
@@ -358,7 +440,7 @@ impl Store {
             return Ok(());
         }
         for (path, note) in &desired {
-            if disk.get(path) == Some(&note.text) {
+            if disk.get(path).map(AsRef::as_ref) == Some(note.text.as_str()) {
                 continue;
             }
             if !self.manifest.contains_key(path) && disk.contains_key(path) {
@@ -367,18 +449,52 @@ impl Store {
                 ));
             }
             let full = self.safe_path(path, true)?;
-            atomic(&full, note.text.as_bytes())?;
+            let expected = disk.get(path).map(AsRef::as_ref);
+            verify_before_write(&full, expected)?;
+            if expected.is_some() {
+                atomic(&full, note.text.as_bytes())?;
+            } else {
+                let mut file = tempfile::NamedTempFile::new_in(full.parent().unwrap())?;
+                file.write_all(note.text.as_bytes())?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(&full).map_err(|e| e.error)?;
+            }
         }
         for path in self.manifest.keys() {
             if !desired.contains_key(path) && disk.contains_key(path) {
-                fs::remove_file(self.safe_path(path, false)?)?;
+                let full = self.safe_path(path, false)?;
+                verify_before_write(&full, disk.get(path).map(AsRef::as_ref))?;
+                fs::remove_file(full)?;
             }
         }
-        self.manifest = desired;
-        self.base = self.snapshot();
+        let next_base = self.snapshot();
+        let previous_base = std::mem::replace(&mut self.base, next_base);
+        let previous_manifest = std::mem::replace(&mut self.manifest, desired);
+        if let Err(error) = self.persist() {
+            self.base = previous_base;
+            self.manifest = previous_manifest;
+            return Err(error);
+        }
         self.materialized_heads = heads;
         self.observed = None;
-        self.persist()
+        Ok(())
+    }
+}
+
+fn verify_before_write(path: &Path, expected: Option<&str>) -> io::Result<()> {
+    let unchanged = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_NOTE as u64 => {
+            expected.is_some_and(|old| fs::read(path).is_ok_and(|bytes| bytes == old.as_bytes()))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => expected.is_none(),
+        _ => false,
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(err(
+            "Files changed during sync; retrying without overwriting them",
+        ))
     }
 }
 

@@ -105,7 +105,7 @@ pub struct SessionState {
 }
 pub(super) type Shared = Arc<Mutex<SessionState>>;
 pub enum Command {
-    Snapshot(Vec<u8>),
+    Snapshot(Arc<[u8]>),
     Invite,
     RevokeInvite,
     Pair(Ticket),
@@ -153,7 +153,7 @@ impl Worker {
         )
     }
 
-    pub fn start(secret: [u8; 32], name: String, peers: Vec<Peer>, snapshot: Vec<u8>) -> Self {
+    pub fn start(secret: [u8; 32], name: String, peers: Vec<Peer>, snapshot: Arc<[u8]>) -> Self {
         let (commands, rx) = channel::unbounded_channel();
         let (events_tx, events) = mpsc::channel();
         let (stop, stop_rx) = watch::channel(false);
@@ -448,7 +448,7 @@ async fn run(
     secret: [u8; 32],
     name: String,
     peers: Vec<Peer>,
-    snapshot: Vec<u8>,
+    snapshot: Arc<[u8]>,
     mut commands: channel::UnboundedReceiver<Command>,
     mut stop: watch::Receiver<bool>,
     events: mpsc::Sender<Event>,
