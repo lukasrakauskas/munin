@@ -1,3 +1,4 @@
+use crate::history::{self, Kind};
 use rune::TextEdit;
 use rune_kit::{FileNode, TreeModel};
 
@@ -33,6 +34,7 @@ pub struct State {
     pub recents: Vec<PathBuf>,
     pub pins: Vec<PathBuf>,
     pub(crate) pin_path: Option<PathBuf>,
+    pub navigation: crate::navigation::Navigation,
     pub viewport: (f32, f32),
     pub reading_width: f32,
     pub theme: u8,
@@ -41,10 +43,12 @@ pub struct State {
     pub context: Option<Context>,
     pub input: TextEdit,
     pub changed_at: Option<std::time::Instant>,
-    pub recovered: bool,
+    pub recovery: crate::recovery::Recovery,
+    pub history: Option<history::Panel>,
     pub settings: bool,
     pub settings_tab: crate::settings::Tab,
     pub sync: crate::sync::Sync,
+    pub attachment_preview: crate::attachments::Preview,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -55,77 +59,7 @@ struct Preferences {
     theme: u8,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Recovery {
-    workspace: PathBuf,
-    file: PathBuf,
-    saved: String,
-    text: String,
-}
-
 impl State {
-    pub fn clear_recovery(&mut self, path: &Path) -> io::Result<()> {
-        if self.recovered && self.edit.text == self.saved {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            self.recovered = false;
-        }
-        Ok(())
-    }
-    pub fn write_recovery(&self, path: &Path) -> io::Result<()> {
-        let data = Recovery {
-            workspace: self
-                .workspace
-                .clone()
-                .ok_or_else(|| io::Error::other("No workspace"))?,
-            file: self
-                .current
-                .clone()
-                .ok_or_else(|| io::Error::other("No file"))?,
-            saved: self.saved.clone(),
-            text: self.edit.text.clone(),
-        };
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("No recovery directory"))?;
-        std::fs::create_dir_all(parent)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut tmp, &data)?;
-        tmp.flush()?;
-        tmp.persist(path).map_err(|e| e.error)?;
-        Ok(())
-    }
-    pub fn load_recovery(&mut self, path: &Path) -> io::Result<()> {
-        let data: Recovery = serde_json::from_reader(std::fs::File::open(path)?)?;
-        if !data.workspace.is_dir()
-            || !data
-                .file
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(io::Error::other("Recovery workspace unavailable"));
-        }
-        self.pin_path = crate::pins::storage(&data.workspace);
-        self.pins = self
-            .pin_path
-            .as_deref()
-            .map(crate::pins::load)
-            .transpose()?
-            .unwrap_or_default();
-        self.workspace = Some(data.workspace);
-        self.current = Some(data.file);
-        self.saved = data.saved;
-        self.edit = TextEdit::new(&data.text);
-        self.live = crate::live::LiveEditor::default();
-        self.refresh()?;
-        self.recovered = true;
-        self.error =
-            Some("Recovered unsaved edits. Resolve any disk conflict before saving.".into());
-        Ok(())
-    }
     pub fn find_notes(&self, query: &str) -> Vec<PathBuf> {
         self.workspace
             .as_deref()
@@ -184,6 +118,7 @@ impl State {
             recents: Vec::new(),
             pins: pins.ok().flatten().unwrap_or_default(),
             pin_path,
+            navigation: crate::navigation::Navigation::default(),
             viewport: (1000.0, 700.0),
             reading_width: 640.0,
             theme: 0,
@@ -192,10 +127,12 @@ impl State {
             context: None,
             input: TextEdit::new(""),
             changed_at: None,
-            recovered: false,
+            recovery: Default::default(),
+            history: None,
             settings: false,
             settings_tab: crate::settings::Tab::default(),
             sync,
+            attachment_preview: crate::attachments::Preview::default(),
         };
         let _ = s.refresh();
         if let Some(file) = file {
@@ -238,7 +175,7 @@ impl State {
         }
         Ok(())
     }
-    fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
+    pub(crate) fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
         let path = Path::new(name);
         if name.is_empty()
             || !path
@@ -266,24 +203,27 @@ impl State {
         Ok(relative)
     }
     pub fn create_note(&mut self, name: &str) -> io::Result<()> {
+        self.create_note_with_text(name, "")
+    }
+    pub(crate) fn create_note_with_text(&mut self, name: &str, text: &str) -> io::Result<()> {
         self.save()?;
         let rel = self.destination(name, true)?;
         let path = self.workspace.as_ref().unwrap().join(&rel);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(text.as_bytes())?;
+        file.persist_noclobber(path).map_err(|err| err.error)?;
         self.refresh()?;
         self.open_file(rel)?;
         self.live = crate::live::LiveEditor::default();
         Ok(())
     }
     pub fn create_folder(&mut self, name: &str) -> io::Result<()> {
+        crate::sync::settle(self)?;
         let rel = self.destination(name, false)?;
         std::fs::create_dir(self.workspace.as_ref().unwrap().join(rel))?;
         self.refresh()
     }
-    fn checked_entry(&self, entry: &Path) -> io::Result<PathBuf> {
+    pub(crate) fn checked_entry(&self, entry: &Path) -> io::Result<PathBuf> {
         if entry.as_os_str().is_empty()
             || !entry
                 .components()
@@ -315,6 +255,7 @@ impl State {
         Ok(full)
     }
     pub fn rename_entry(&mut self, entry: &Path, name: &str) -> io::Result<()> {
+        crate::sync::settle(self)?;
         let source = self.checked_entry(entry)?;
         if name.is_empty()
             || Path::new(name).components().count() != 1
@@ -362,6 +303,7 @@ impl State {
             }
         }
         let pins = self.rename_pins(entry, &relative);
+        self.navigation.rename(entry, &relative);
         if let Some(suffix) = affected {
             self.current = Some(if suffix.as_os_str().is_empty() {
                 relative
@@ -372,6 +314,7 @@ impl State {
         self.refresh().and(pins)
     }
     pub fn delete_entry(&mut self, entry: &Path) -> io::Result<()> {
+        crate::sync::settle(self)?;
         let full = self.checked_entry(entry)?;
         if self.current.as_deref() == Some(entry) {
             return self.delete_current();
@@ -380,7 +323,8 @@ impl State {
             // Never recursively remove a folder, including non-Markdown files hidden by the tree.
             std::fs::remove_dir(full)?;
         } else {
-            std::fs::remove_file(full)?;
+            let bytes = std::fs::read(&full)?;
+            self.remove_note(entry, &full, &bytes)?;
         }
         self.refresh()
     }
@@ -404,6 +348,7 @@ impl State {
             }
         }
         let pins = self.rename_pins(&current, &rel);
+        self.navigation.rename(&current, &rel);
         self.current = Some(rel);
         self.refresh().and(pins)
     }
@@ -417,12 +362,22 @@ impl State {
         if std::fs::read_to_string(&path)? != self.saved {
             return Err(io::Error::other("File changed on disk"));
         }
-        std::fs::remove_file(path)?;
+        self.remove_note(current, &path, self.saved.as_bytes())?;
+        self.history = None;
         self.current = None;
         self.edit = TextEdit::new("");
         self.live = crate::live::LiveEditor::default();
         self.saved.clear();
         self.refresh()
+    }
+    fn remove_note(&self, relative: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let root = self.workspace.as_ref().unwrap();
+        history::retain_before(root, Kind::Deleted, relative, bytes, || {
+            if std::fs::read(path)? != bytes {
+                return Err(io::Error::other("File changed on disk"));
+            }
+            std::fs::remove_file(path)
+        })
     }
     pub fn refresh(&mut self) -> io::Result<()> {
         let mut tree = TreeModel::new().key("files");
@@ -431,7 +386,9 @@ impl State {
                 std::fs::read_dir(root.join(rel))?.collect::<io::Result<_>>()?;
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
-                if e.file_name() == crate::sync::store::META {
+                if e.file_name() == crate::sync::store::META
+                    || e.file_name() == crate::attachments::DIR
+                {
                     continue;
                 }
                 let ty = e.file_type()?;
@@ -471,7 +428,7 @@ impl State {
         }
         Ok(())
     }
-    fn select_active(&mut self, path: &Path) {
+    pub(crate) fn select_active(&mut self, path: &Path) {
         let mut parent = path.parent();
         while let Some(p) = parent.filter(|p| !p.as_os_str().is_empty()) {
             self.files.set_expanded(&path_id(p), true);
@@ -480,9 +437,16 @@ impl State {
         self.files.select(&path_id(path));
     }
     pub fn save(&mut self) -> io::Result<()> {
+        self.check_recovered_disk()?;
         if self.sync.enabled() {
-            return crate::sync::flush(self);
+            crate::sync::flush(self)?;
+        } else {
+            self.save_local()?;
         }
+        self.finish_recovery();
+        Ok(())
+    }
+    fn save_local(&mut self) -> io::Result<()> {
         let Some(path) = self
             .current
             .as_ref()
@@ -493,24 +457,41 @@ impl State {
         if self.edit.text == self.saved {
             return Ok(());
         }
-        if std::fs::read_to_string(&path)? != self.saved {
-            return Err(io::Error::other(
-                "File changed on disk; your edits remain unsaved",
-            ));
-        }
+        self.check_disk_before_save()?;
         let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
         tmp.as_file()
             .set_permissions(std::fs::metadata(&path)?.permissions())?;
         tmp.write_all(self.edit.text.as_bytes())?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&path).map_err(|e| e.error)?;
+        history::retain_before(
+            self.workspace.as_ref().unwrap(),
+            Kind::Revision,
+            self.current.as_ref().unwrap(),
+            &self.saved,
+            || {
+                if std::fs::read_to_string(&path)? != self.saved {
+                    return Err(io::Error::other("The note changed on disk"));
+                }
+                tmp.persist(&path).map(|_| ()).map_err(|e| e.error)
+            },
+        )?;
         self.saved = self.edit.text.clone();
         Ok(())
     }
     pub fn open_file(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
         self.save()?;
         let path = path.as_ref();
+        let origin = self.current.clone().filter(|current| current != path);
+        let caret = self.edit.focus;
+        self.load_note(path)?;
+        if let Some(origin) = origin {
+            self.navigation.record(origin, caret);
+        }
+        self.navigation.reset_offset();
+        Ok(())
+    }
+    pub(crate) fn load_note(&mut self, path: &Path) -> io::Result<()> {
         if !path
             .components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))
@@ -541,6 +522,7 @@ impl State {
         self.saved = text;
         self.current = Some(path.to_path_buf());
         self.settings = false;
+        self.history = None;
         self.recents.retain(|p| p != path);
         self.recents.insert(0, path.to_path_buf());
         self.recents.truncate(32);
@@ -576,27 +558,6 @@ mod tests {
         assert!(s.open_file("second.md").is_err());
         assert_eq!(s.edit.text, "unsaved");
         assert_eq!(s.current.as_deref(), Some(std::path::Path::new("first.md")));
-        fs::remove_dir_all(p).unwrap();
-    }
-    #[test]
-    fn recovery_restores_unsaved_conflict_without_overwriting_disk() {
-        let p = root();
-        fs::write(p.join("note.md"), "original").unwrap();
-        let mut s = State::restore(Some(p.clone()), None);
-        s.open_file("note.md").unwrap();
-        s.edit.text = "unsaved".into();
-        fs::write(p.join("note.md"), "external").unwrap();
-        let recovery = p.join("recovery.json");
-        s.write_recovery(&recovery).unwrap();
-        let mut restored = State::restore(None, None);
-        restored.load_recovery(&recovery).unwrap();
-        assert_eq!(restored.edit.text, "unsaved");
-        assert!(restored.save().is_err());
-        assert_eq!(fs::read_to_string(p.join("note.md")).unwrap(), "external");
-        fs::write(p.join("note.md"), "original").unwrap();
-        restored.save().unwrap();
-        restored.clear_recovery(&recovery).unwrap();
-        assert!(!recovery.exists());
         fs::remove_dir_all(p).unwrap();
     }
     #[cfg(unix)]
