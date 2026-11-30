@@ -43,6 +43,7 @@ fn nonce_commitments_bind_the_endpoint_and_reject_adaptive_or_replayed_reveals()
 #[test]
 fn a_nearby_grant_revokes_any_invitation_that_the_ui_will_hide() {
     let state = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Default::default(),
         name: "Host".into(),
@@ -147,11 +148,13 @@ async fn nearby_pairing_requires_both_approvals_and_never_exchanges_documents() 
         .await
         .unwrap();
     let left = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Default::default(),
         name: "Laptop".into(),
     }));
     let right = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Default::default(),
         name: "Desktop".into(),
@@ -223,11 +226,13 @@ async fn rejected(stop_after_accept: bool) {
         .await
         .unwrap();
     let left = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Default::default(),
         name: "Laptop".into(),
     }));
     let right = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Default::default(),
         name: "Desktop".into(),

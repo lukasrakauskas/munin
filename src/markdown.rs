@@ -2,7 +2,12 @@
 use rune::{El, Span, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, MarkdownStyle, glyphs};
 
-pub fn reading(source: &str, k: &Kit, width: f32) -> El {
+pub fn reading(
+    source: &str,
+    k: &Kit,
+    width: f32,
+    images: std::rc::Rc<std::collections::BTreeMap<String, rune::Image>>,
+) -> El {
     let style = MarkdownStyle::from_kit(k)
         .body_font(TextStyle::new(15.0, 400.0).lh(25.0))
         .heading_font(1, TextStyle::new(30.0, 650.0).lh(38.0))
@@ -15,6 +20,7 @@ pub fn reading(source: &str, k: &Kit, width: f32) -> El {
         .diagram(k.c.layer_01, k.c.border_focus, k.c.text_accent);
     let code_kit = k.clone();
     Markdown::new(source)
+        .images(move |url| images.get(url).cloned())
         .code_frame(move |card, frame| {
             code_frame(card, frame.source, frame.language, frame.index, &code_kit)
         })

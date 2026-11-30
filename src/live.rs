@@ -122,6 +122,7 @@ pub fn toggle(s: &mut State) {
     }
 }
 pub fn changed(s: &mut State, tx: &mut Tx) {
+    s.checkpoint();
     s.changed_at = Some(Instant::now());
     tx.wake_after(Duration::from_millis(700));
 }
@@ -288,6 +289,14 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
     if s.live.full || (s.live.range.is_none() && s.edit.focused) {
         return crate::ui::editor(s, k);
     }
+    let images = std::rc::Rc::new(
+        s.workspace
+            .as_deref()
+            .zip(s.current.as_deref())
+            .map_or_else(Default::default, |(root, note)| {
+                s.attachment_preview.images(root, note, &s.edit.text)
+            }),
+    );
     let ranges = if let Some(active) = &s.live.range {
         let mut out = Vec::new();
         if active.start > 0 {
@@ -355,6 +364,7 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
                         &mut s.live.edit
                     })
                     .on_input_key(input_key)
+                    .on_input_paste(crate::attachments::paste)
                     .on_input_change(commit),
             );
         } else {
@@ -375,7 +385,8 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
                         .w_full()
                         .min_h(25.0)
                 } else {
-                    crate::markdown::reading(source, k, s.reading_width).selectable(false)
+                    crate::markdown::reading(source, k, s.reading_width, images.clone())
+                        .selectable(false)
                 });
         }
         content = content.child(unit);

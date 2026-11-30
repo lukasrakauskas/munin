@@ -17,7 +17,9 @@ pub fn scan_workspace_until(root: &Path, cancelled: impl Fn() -> bool) -> io::Re
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "Scan cancelled"));
             }
             let entry = entry?;
-            if entry.file_name() == crate::sync::store::META {
+            if entry.file_name() == crate::sync::store::META
+                || entry.file_name() == crate::attachments::DIR
+            {
                 continue;
             }
             let kind = entry.file_type()?;
