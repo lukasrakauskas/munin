@@ -25,6 +25,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev libudev-dev mesa-vulkan-drivers
+          sudo apt-get install -y libxkbcommon-x11-0 xvfb xauth x11-utils
       - name: Set package name
         run: |
           version=$(cargo pkgid --locked | sed 's/.*[#@]//')
@@ -47,6 +48,27 @@ jobs:
           XDG_CONFIG_HOME="$scratch/config" \
             "$scratch/$PACKAGE/munin" --snap "$scratch/launch.png" --size 900x600
           test -s "$scratch/launch.png"
+      - name: Smoke-test packaged native X11 window
+        run: |
+          scratch=$(mktemp -d)
+          tar -xzf "$PACKAGE.tar.gz" -C "$scratch"
+          export XDG_CONFIG_HOME="$scratch/config"
+          xvfb-run -a bash -eu -o pipefail -c '
+            "$1" >"$2" 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true" EXIT
+            for attempt in {1..40}; do
+              if xwininfo -root -tree | grep -F \"Munin\" >/dev/null; then
+                exit 0
+              fi
+              if ! kill -0 "$app" 2>/dev/null; then
+                break
+              fi
+              sleep 0.25
+            done
+            cat "$2"
+            exit 1
+          ' bash "$scratch/$PACKAGE/munin" "$scratch/launch.log"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64

@@ -116,7 +116,13 @@ tar -xzf munin-vVERSION-linux-x86_64.tar.gz
 ./munin-vVERSION-linux-x86_64/munin
 ```
 
-Replace `vVERSION` with the release tag. Use a graphical desktop session with a Vulkan driver and a working XDG desktop portal for folder selection. See the [desktop release checklist](docs/desktop-release.md) for platform verification.
+Replace `vVERSION` with the release tag. Use a graphical desktop session with a Vulkan driver and a working XDG desktop portal for folder selection. On a minimal Ubuntu installation, install the runtime libraries and a portal backend that matches your desktop:
+
+```sh
+sudo apt install libvulkan1 libxkbcommon0 libxkbcommon-x11-0 xdg-desktop-portal-gtk
+```
+
+See the [desktop release checklist](docs/desktop-release.md) for platform verification.
 
 ## Run and develop
 
