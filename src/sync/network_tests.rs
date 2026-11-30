@@ -75,6 +75,7 @@ async fn real_iroh_pair_and_incremental_exchange_rejects_unapproved_device() {
         .unwrap();
     doc.update_text(&text, "hello").unwrap();
     let left = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc,
         auth: Authorization {
             peers: BTreeMap::new(),
@@ -86,6 +87,7 @@ async fn real_iroh_pair_and_incremental_exchange_rejects_unapproved_device() {
         name: "Laptop".into(),
     }));
     let right = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Authorization::default(),
         name: "Desktop".into(),
@@ -148,6 +150,7 @@ async fn real_iroh_pair_and_incremental_exchange_rejects_unapproved_device() {
     assert_eq!(right_text, "desktop says hello from laptop");
     // A separate authenticated endpoint still cannot read the document, even with a consumed invite.
     let stranger = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Authorization::default(),
         name: "Stranger".into(),
@@ -167,4 +170,111 @@ async fn real_iroh_pair_and_incremental_exchange_rejects_unapproved_device() {
     a.close().await;
     b.close().await;
     c.close().await;
+}
+
+#[tokio::test]
+async fn paired_session_transfers_only_referenced_images_and_the_disk_worker_installs_them() {
+    use super::{
+        images::AttachmentSync,
+        store::Store,
+        workspace::{Reconcile, Workspace},
+    };
+    use crate::attachments::{DIR, install, test_png};
+    use std::fs;
+    let left_root = tempfile::tempdir().unwrap();
+    let right_root = tempfile::tempdir().unwrap();
+    let (key, image) = test_png(12);
+    let (unused, other) = test_png(23);
+    let markdown = format!("![Screenshot]({DIR}/{key})\n");
+    fs::write(left_root.path().join("example.md"), &markdown).unwrap();
+    install(left_root.path(), &key, &image).unwrap();
+    install(left_root.path(), &unused, &other).unwrap();
+    let mut store = Store::open(left_root.path()).unwrap();
+    store.scan().unwrap();
+
+    let a = Endpoint::builder(presets::Minimal)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let b = Endpoint::builder(presets::Minimal)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let right_peer = Peer {
+        addr: b.addr(),
+        name: "Right".into(),
+    };
+    let left = Arc::new(Mutex::new(SessionState {
+        attachments: AttachmentSync {
+            local: Arc::new(BTreeMap::from([
+                (key.clone(), image.clone().into()),
+                (unused.clone(), other.into()),
+            ])),
+            ..Default::default()
+        },
+        doc: AutoCommit::load(&store.snapshot()).unwrap(),
+        auth: Authorization {
+            peers: BTreeMap::from([(b.id(), right_peer)]),
+            invite: None,
+        },
+        name: "Left".into(),
+    }));
+    let right = Arc::new(Mutex::new(SessionState {
+        attachments: AttachmentSync::default(),
+        doc: AutoCommit::new(),
+        auth: Authorization::default(),
+        name: "Right".into(),
+    }));
+    let (tx_a, _rx_a) = mpsc::channel();
+    let (tx_b, rx_b) = mpsc::channel();
+    let server = async {
+        let conn = a.accept().await.unwrap().await.unwrap();
+        serve(&a, conn, left, tx_a).await.unwrap();
+    };
+    let client = dial(&b, a.addr(), None, right.clone(), tx_b);
+    let (_, result) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+
+    let remote = rx_b
+        .try_iter()
+        .filter_map(|event| {
+            if let Event::Document(document) = event {
+                Some(document)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let images = right.lock().unwrap().attachments.incoming.take();
+    assert_eq!(images.keys().collect::<Vec<_>>(), vec![&key]);
+    let (worker, _) = Workspace::start(right_root.path().into()).unwrap();
+    let done = worker
+        .request(Reconcile {
+            explicit: true,
+            edit: None,
+            remote,
+            images,
+        })
+        .unwrap()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    done.result.unwrap();
+    assert_eq!(
+        fs::read_to_string(right_root.path().join("example.md")).unwrap(),
+        markdown
+    );
+    assert_eq!(
+        fs::read(right_root.path().join(DIR).join(key)).unwrap(),
+        image
+    );
+    assert!(!right_root.path().join(DIR).join(unused).exists());
+    assert!(done.attachment_error.is_none());
+    a.close().await;
+    b.close().await;
 }
