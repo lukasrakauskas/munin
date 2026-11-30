@@ -14,11 +14,14 @@ mod live;
 mod live_tests;
 mod markdown;
 mod recovery;
+mod replace;
+mod search;
 mod settings;
 mod state;
 mod sync;
 #[cfg(test)]
 mod sync_ui_tests;
+mod tasks;
 mod theme;
 mod ui;
 use ui::view;
@@ -176,7 +179,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         commands::shortcut(s, ev, tx)
     }
 }
-fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if s.recovery.pending.is_some() {
         return false;
     }
@@ -189,16 +192,18 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         false
     };
     let sync_changed = sync_changed || was_conflicted != s.recovery.conflict;
+    let search_changed = search::poll(s, clock, tx);
+    let replace_changed = replace::poll(s, tx);
     if s.sync.enabled() {
-        return sync_changed;
+        return sync_changed || search_changed || replace_changed;
     }
     let Some(when) = s.changed_at else {
-        return sync_changed;
+        return sync_changed || search_changed || replace_changed;
     };
     let delay = Duration::from_millis(700);
     if when.elapsed() < delay {
         tx.wake_after(delay - when.elapsed());
-        return sync_changed;
+        return sync_changed || search_changed || replace_changed;
     }
     s.changed_at = None;
     let r = s.save();

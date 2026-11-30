@@ -16,7 +16,7 @@ This is native **block-level** live preview, not a complete clone of Obsidian/Co
 
 Code previews include a **Copy** button for fenced and indented snippets, including snippets inside quotes/lists. It copies the displayed code without the fences and does not enter edit mode. [Code-copy preview](docs/images/markdown-copy-dark.png).
 
-Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Task checkboxes are rendered read-only; use the palette's **Toggle task checkbox** action or edit their Markdown.
+Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Click a rendered task checkbox to update its Markdown. Undo restores its previous state. Choose **Workspace tasks** in the launcher to find open tasks by text or note path, then select a task to jump to its marker.
 
 [Dark live preview](docs/images/workspace-dark.png) · [Table editing](docs/images/live-table-edit.png) · [Narrow layout](docs/images/workspace-narrow.png) · [Sample note](docs/examples/rendered-note.md)
 
@@ -36,6 +36,10 @@ Inserting a replacement creates a new copy, unless the same image already exists
 
 **Ctrl/Cmd+O** is a file-only quick switcher with recent notes first. **Ctrl/Cmd+P** opens actions. **Ctrl/Cmd+F** searches the current unsaved note and jumps to the selected match. The palette includes formatting, headings, links, task checkboxes, note/folder creation, rename/delete, workspace selection, appearance, refresh and undo/redo. Actions unavailable in the current workspace are disabled.
 
+**Ctrl/Cmd+Shift+F** or the launcher's **Content** tab searches text across workspace notes, including unsaved edits to the current note. Each result shows the note's path and matching context. Press Enter or click a result to jump to the match. Search runs locally and refreshes while open so external edits, renames and deletions appear.
+
+Choose **Find and replace** from workspace search or the command palette. Enter literal, case-sensitive text and choose **Preview** to see the before and after snippets in saved notes. Use each checkbox to include or exclude a match or a whole file. **Apply selected** reports which notes changed and which could not be updated. Save any open edits before previewing that note. If a file changed since the preview, review a fresh preview before applying replacements to it. Leave **Replace with** empty to remove the matching text.
+
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
 ## Shortcuts
@@ -48,6 +52,7 @@ Inserting a replacement creates a new copy, unless the same image already exists
 | Ctrl/Cmd+P | Command palette |
 | Ctrl/Cmd+O | Quick switcher |
 | Ctrl/Cmd+F | Find in note |
+| Ctrl/Cmd+Shift+F | Search workspace |
 | Ctrl/Cmd+, | Settings and device sync |
 | Ctrl/Cmd+N | New note |
 | Ctrl/Cmd+S | Save |

@@ -15,6 +15,9 @@ pub enum Action {
     Files,
     Commands,
     Find,
+    SearchWorkspace,
+    WorkspaceTasks,
+    ReplaceWorkspace,
     Sidebar,
     Close,
     Rename,
@@ -52,9 +55,13 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
-            Action::NewNote | Action::NewFolder | Action::Refresh | Action::RecentlyDeleted => {
-                s.workspace.is_some()
-            }
+            Action::NewNote
+            | Action::NewFolder
+            | Action::Refresh
+            | Action::SearchWorkspace
+            | Action::WorkspaceTasks
+            | Action::RecentlyDeleted
+            | Action::ReplaceWorkspace => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
     }
@@ -83,6 +90,24 @@ pub fn registry() -> Vec<Command> {
             "Find in note",
             Some("mod+f"),
             "search current document",
+        ),
+        (
+            SearchWorkspace,
+            "Search workspace",
+            Some("mod+shift+f"),
+            "find text across notes contents",
+        ),
+        (
+            WorkspaceTasks,
+            "Workspace tasks",
+            None,
+            "open checkboxes todo checklist",
+        ),
+        (
+            ReplaceWorkspace,
+            "Find and replace in workspace",
+            None,
+            "bulk replace text links across notes",
         ),
         (
             Edit,
@@ -195,7 +220,7 @@ pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.launcher.open
             && !matches!(
                 command.action,
-                Action::Files | Action::Commands | Action::Find
+                Action::Files | Action::Commands | Action::Find | Action::SearchWorkspace
             )
         {
             return false;
@@ -269,7 +294,15 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     if s.settings
         && !matches!(
             action,
-            Settings | Theme | Workspace | Files | Commands | Sidebar | Refresh
+            Settings
+                | Theme
+                | Workspace
+                | Files
+                | Commands
+                | Sidebar
+                | Refresh
+                | SearchWorkspace
+                | ReplaceWorkspace
         )
     {
         crate::settings::close(s);
@@ -286,6 +319,12 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Files => launcher::open(s, Scope::Files),
         Commands => launcher::open(s, Scope::Actions),
         Find => launcher::open(s, Scope::Find),
+        SearchWorkspace => launcher::open(s, Scope::Workspace),
+        WorkspaceTasks => {
+            launcher::open(s, Scope::Tasks);
+            s.launcher.search.schedule("", true, tx);
+        }
+        ReplaceWorkspace => launcher::open(s, Scope::Replace),
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
         Rename => crate::start_dialog(s, "Rename note"),
