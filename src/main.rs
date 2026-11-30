@@ -1,4 +1,5 @@
 mod attachments;
+mod capture;
 mod commands;
 mod context;
 #[cfg(test)]
@@ -123,6 +124,11 @@ fn submit(s: &mut State) {
         .join(&name);
     let target = s.dialog_target.clone();
     let r = match s.dialog {
+        Some("Daily notes folder") => capture::set_daily_folder(s, &name),
+        Some("Name the new note") => target
+            .as_deref()
+            .ok_or_else(|| std::io::Error::other("Select a Markdown template"))
+            .and_then(|template| capture::create_from_template(s, template, &name)),
         Some("New note") => s.create_note(&contextual_name.to_string_lossy()),
         Some("New folder") => s.create_folder(&contextual_name.to_string_lossy()),
         Some("Rename entry") => target

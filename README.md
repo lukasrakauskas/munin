@@ -42,6 +42,12 @@ Choose **Find and replace** from workspace search or the command palette. Enter 
 
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
+## Quick capture
+
+Use **Open today's note** (Ctrl/Cmd+Shift+D) to open or create a note named for your local date. **Daily notes folder** changes the workspace-relative folder from `Daily`. Leave the folder blank to use the workspace root.
+
+Save editable Markdown templates in the workspace's `Templates` folder. Choose **New note from template** in the launcher, select a template, and name the new note. `{{title}}` expands to the note's filename without its extension and `{{date}}` expands to the local date.
+
 ## Note links
 
 Choose **Insert link to note** in the launcher to search workspace notes and insert a standard relative Markdown link. Links can include a heading fragment such as `#quick-start`. Choose **Backlinks** to open notes that link to the current path. Relative links use the paths in the Markdown source, so after a rename or move you may need to update affected links.
