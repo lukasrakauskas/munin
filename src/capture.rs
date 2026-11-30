@@ -15,7 +15,7 @@ fn folder_path(value: &str) -> io::Result<&Path> {
     let path = Path::new(value);
     if path
         .components()
-        .any(|part| !matches!(part, Component::Normal(name) if name != crate::sync::store::META))
+        .any(|part| !matches!(part, Component::Normal(name) if name != crate::sync::store::META && name != crate::attachments::DIR))
     {
         return Err(io::Error::other("Enter a folder path inside the workspace"));
     }

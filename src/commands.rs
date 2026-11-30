@@ -18,6 +18,9 @@ pub enum Action {
     Files,
     Commands,
     Find,
+    SearchWorkspace,
+    WorkspaceTasks,
+    ReplaceWorkspace,
     Sidebar,
     Close,
     Rename,
@@ -26,6 +29,12 @@ pub enum Action {
     Italic,
     Code,
     Link,
+    ExternalLink,
+    Backlinks,
+    Back,
+    Forward,
+    Outline,
+    Image,
     Checkbox,
     Heading1,
     Heading2,
@@ -36,6 +45,8 @@ pub enum Action {
     Theme,
     Refresh,
     Settings,
+    NoteHistory,
+    RecentlyDeleted,
 }
 pub struct Command {
     pub action: Action,
@@ -52,9 +63,15 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
+            Action::Back => s.navigation.can_go(false),
+            Action::Forward => s.navigation.can_go(true),
             Action::NewNote
             | Action::NewFolder
             | Action::Refresh
+            | Action::SearchWorkspace
+            | Action::WorkspaceTasks
+            | Action::RecentlyDeleted
+            | Action::ReplaceWorkspace
             | Action::DailyNote
             | Action::DailyFolder
             | Action::TemplateNote => s.workspace.is_some(),
@@ -106,6 +123,24 @@ pub fn registry() -> Vec<Command> {
             "search current document",
         ),
         (
+            SearchWorkspace,
+            "Search workspace",
+            Some("mod+shift+f"),
+            "find text across notes contents",
+        ),
+        (
+            WorkspaceTasks,
+            "Workspace tasks",
+            None,
+            "open checkboxes todo checklist",
+        ),
+        (
+            ReplaceWorkspace,
+            "Find and replace in workspace",
+            None,
+            "bulk replace text links across notes",
+        ),
+        (
             Edit,
             "Edit / finish current block",
             Some("mod+e"),
@@ -135,8 +170,51 @@ pub fn registry() -> Vec<Command> {
         ),
         (Rename, "Rename note", None, "change name"),
         (Delete, "Delete note…", None, "remove file confirmation"),
+        (
+            NoteHistory,
+            "Note history",
+            None,
+            "version revision restore previous",
+        ),
+        (
+            RecentlyDeleted,
+            "Recently deleted",
+            None,
+            "recover restore deleted notes",
+        ),
         (Code, "Toggle inline code", None, "format backticks"),
-        (Link, "Insert link", None, "format url markdown"),
+        (
+            Link,
+            "Insert link to note",
+            None,
+            "format internal relative markdown",
+        ),
+        (ExternalLink, "Insert web link", None, "format url markdown"),
+        (
+            Backlinks,
+            "Backlinks",
+            None,
+            "notes linking here references",
+        ),
+        (
+            Back,
+            "Back",
+            Some(crate::navigation::BACK),
+            "previous note reading history",
+        ),
+        (
+            Forward,
+            "Forward",
+            Some(crate::navigation::FORWARD),
+            "next note reading history",
+        ),
+        (
+            Outline,
+            "Note outline",
+            None,
+            "headings sections table of contents",
+        ),
+        (Image, "Insert image…", None, "attach local file screenshot"),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
         (Heading2, "Heading 2", None, "format section"),
@@ -164,6 +242,12 @@ pub fn registry() -> Vec<Command> {
     .collect()
 }
 pub fn hint(shortcut: &str) -> String {
+    if matches!(
+        shortcut,
+        crate::navigation::BACK | crate::navigation::FORWARD
+    ) {
+        return Chord::parse(shortcut).map_or_else(|_| shortcut.into(), |chord| chord.label());
+    }
     if cfg!(target_os = "macos") {
         shortcut
             .replace("mod+", "⌘")
@@ -204,7 +288,7 @@ pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.launcher.open
             && !matches!(
                 command.action,
-                Action::Files | Action::Commands | Action::Find
+                Action::Files | Action::Commands | Action::Find | Action::SearchWorkspace
             )
         {
             return false;
@@ -216,7 +300,7 @@ pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     false
 }
-fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
+pub(super) fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
     if s.current.is_none() {
         return;
     }
@@ -278,7 +362,15 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     if s.settings
         && !matches!(
             action,
-            Settings | Theme | Workspace | Files | Commands | Sidebar | Refresh
+            Settings
+                | Theme
+                | Workspace
+                | Files
+                | Commands
+                | Sidebar
+                | Refresh
+                | SearchWorkspace
+                | ReplaceWorkspace
         )
     {
         crate::settings::close(s);
@@ -309,14 +401,30 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Files => launcher::open(s, Scope::Files),
         Commands => launcher::open(s, Scope::Actions),
         Find => launcher::open(s, Scope::Find),
+        SearchWorkspace => launcher::open(s, Scope::Workspace),
+        WorkspaceTasks => {
+            launcher::open(s, Scope::Tasks);
+            s.launcher.search.schedule("", true, tx);
+        }
+        ReplaceWorkspace => launcher::open(s, Scope::Replace),
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
         Rename => crate::start_dialog(s, "Rename note"),
         Delete => crate::start_dialog(s, "Delete note"),
+        NoteHistory => crate::history_ui::open(s, crate::history::Kind::Revision),
+        RecentlyDeleted => crate::history_ui::open(s, crate::history::Kind::Deleted),
         Bold => mutate(s, tx, |d| mark(d, "**")),
         Italic => mutate(s, tx, |d| mark(d, "*")),
         Code => mutate(s, tx, |d| mark(d, "`")),
-        Link => mutate(s, tx, |d| {
+        Link => {
+            live::sync_selection(s);
+            launcher::open(s, Scope::Link);
+        }
+        Backlinks => launcher::open(s, Scope::Backlinks),
+        Back => crate::navigation::step(s, false, tx),
+        Forward => crate::navigation::step(s, true, tx),
+        Outline => launcher::open(s, Scope::Outline),
+        ExternalLink => mutate(s, tx, |d| {
             let (a, b) = d.range();
             let label = if a == b {
                 "link text".into()
@@ -327,6 +435,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             let start = a + label.len() + 3;
             d.set_selection(start, start + 3);
         }),
+        Image => crate::attachments::choose(s, tx),
         DeleteLine => mutate(s, tx, |d| {
             let (a, b) = line(d);
             d.set_selection(a, b);

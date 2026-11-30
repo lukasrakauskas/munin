@@ -314,9 +314,7 @@ fn synced_save_merges_dirty_buffer_and_remote_text_then_pause_persists() {
     sync::capture(&mut rt.state);
     let other_dir = tempfile::tempdir().unwrap();
     let mut other = sync::store::Store::open(other_dir.path()).unwrap();
-    other
-        .merge(&rt.state.sync.store.as_mut().unwrap().snapshot())
-        .unwrap();
+    other.merge(rt.state.sync.snapshot()).unwrap();
     other.materialize().unwrap();
     fs::write(other_dir.path().join("note.md"), "before middle").unwrap();
     other.scan().unwrap();
@@ -346,9 +344,7 @@ fn retrying_a_blocked_merge_does_not_duplicate_buffer_insertions() {
     let remote_dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let mut remote = sync::store::Store::open(remote_dir.path()).unwrap();
-    remote
-        .merge(&rt.state.sync.store.as_mut().unwrap().snapshot())
-        .unwrap();
+    remote.merge(rt.state.sync.snapshot()).unwrap();
     remote.materialize().unwrap();
     fs::create_dir(remote_dir.path().join("blocked")).unwrap();
     fs::write(remote_dir.path().join("blocked/new.md"), "remote").unwrap();
@@ -393,9 +389,7 @@ fn pending_remote_update_is_retained_when_metadata_write_fails() {
     sync::capture(&mut rt.state);
     let remote_dir = tempfile::tempdir().unwrap();
     let mut remote = sync::store::Store::open(remote_dir.path()).unwrap();
-    remote
-        .merge(&rt.state.sync.store.as_mut().unwrap().snapshot())
-        .unwrap();
+    remote.merge(rt.state.sync.snapshot()).unwrap();
     remote.materialize().unwrap();
     fs::write(remote_dir.path().join("note.md"), "remote middle").unwrap();
     remote.scan().unwrap();

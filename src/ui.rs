@@ -5,7 +5,6 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, FileNode, IconButton, IconButtonVariant, Kit, TextInput,
     Tree, TreeStyle, glyphs,
 };
-use std::time::{Duration, Instant};
 
 const GUTTER: f32 = 28.0;
 static LOGO: Icon = Icon {
@@ -341,7 +340,7 @@ fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
 pub(super) fn editor(s: &State, k: &Kit) -> El {
     // One bounded viewport, with gutters INSIDE its content. No auto-growing form shell:
     // both the painted surface and scroll hit area fill the available pane.
-    col()
+    let viewport = col()
         .key("editor-scroll")
         .w_full()
         .grow(1.0)
@@ -372,7 +371,9 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
                     .placeholder("Let your thoughts take shape…", k.c.text_muted)
                     .wrap_anywhere()
                     .decorations(super::markdown::source_spans(&s.edit.text, k))
+                    .text_highlights(super::live::selection_target(&s.edit))
                     .on_edit(|s: &mut State| &mut s.edit)
+                    .on_input_paste(crate::attachments::paste)
                     .on_input_key(|s: &mut State, ev, tx| {
                         if ev.key == rune::Key::Escape && s.dialog.is_none() {
                             super::live::blur(s);
@@ -389,24 +390,32 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
                                 },
                                 None,
                             );
-                            s.changed_at = Some(Instant::now());
-                            tx.wake_after(Duration::from_millis(700));
+                            super::live::changed(s, tx);
                             true
                         } else {
                             false
                         }
                     })
-                    .on_input_change(|s: &mut State, tx| {
-                        s.changed_at = Some(Instant::now());
-                        tx.wake_after(Duration::from_millis(700));
-                    }),
+                    .on_input_change(super::live::changed),
             ),
-        )
+        );
+    s.navigation.watch_scroll(viewport)
+}
+
+fn visible_error(s: &State) -> Option<&String> {
+    s.error.as_ref().or_else(|| {
+        if s.edit.text != s.saved {
+            s.sync.file_error.as_ref()
+        } else {
+            None
+        }
+    })
 }
 
 fn status(s: &State, k: &Kit) -> El {
     let words = s.edit.text.split_whitespace().count();
-    let status = if s.error.is_some() {
+    let has_error = visible_error(s).is_some();
+    let status = if has_error {
         "Needs attention"
     } else if s.edit.text != s.saved {
         "Unsaved changes"
@@ -420,7 +429,7 @@ fn status(s: &State, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
-        .child(el().w(5.0).h(5.0).radius(3.0).fill(if s.error.is_some() {
+        .child(el().w(5.0).h(5.0).radius(3.0).fill(if has_error {
             k.c.danger.fg
         } else if s.edit.text != s.saved {
             k.c.text_accent
@@ -569,18 +578,31 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                 .build(k),
         );
     }
-    if mode.starts_with("Delete ") {
+    if mode == "Clear workspace history" {
+        d = d.child(
+            text("Permanently remove all saved revisions and deleted-note copies for this workspace from this device?")
+                .w_full().wrap().font(k.ty.ui).color(k.c.text_muted),
+        );
+    } else if mode == "Discard unsaved edits" {
+        d = d.child(
+            text("Discard the edits in the editor and use the version on disk?")
+                .w_full()
+                .wrap()
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        );
+    } else if mode.starts_with("Delete ") {
         d = d.child(
             text(if mode == "Delete entry" {
                 format!(
-                    "Delete {}? Only empty folders can be deleted. This cannot be undone.",
+                    "Delete {}? Notes can be recovered from Recently deleted. Only empty folders can be deleted.",
                     s.dialog_target
                         .as_deref()
                         .unwrap_or_else(|| std::path::Path::new(""))
                         .display()
                 )
             } else {
-                "Delete the current note? This cannot be undone.".into()
+                "Delete the current note? You can recover it from Recently deleted.".into()
             })
             .w_full()
             .wrap_anywhere()
@@ -650,16 +672,26 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
             .child(
                 Button::new(if mode.starts_with("Delete ") {
                     "Delete"
+                } else if mode == "Clear workspace history" {
+                    "Clear history"
+                } else if mode == "Restore deleted note" {
+                    "Restore note"
+                } else if mode == "Discard unsaved edits" {
+                    "Discard edits"
+                } else if mode == "Save a copy" {
+                    "Save copy"
                 } else if mode == "Quick open" {
                     "Open note"
                 } else {
                     "Confirm"
                 })
-                .variant(if mode.starts_with("Delete ") {
-                    ButtonVariant::Danger
-                } else {
-                    ButtonVariant::Neutral
-                })
+                .variant(
+                    if mode.starts_with("Delete ") || mode == "Discard unsaved edits" {
+                        ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Neutral
+                    },
+                )
                 .on_press(|s: &mut State| submit(s))
                 .build(k)
                 .key("confirm-dialog"),
@@ -674,8 +706,153 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
     )
 }
 
+fn recovery_prompt(s: &State, k: &Kit) -> El {
+    let checkpoint = s.recovery.pending.as_ref().unwrap();
+    let mut panel = col()
+        .w_full()
+        .max_w(640.0)
+        .padding(GUTTER)
+        .gap(12.0)
+        .child(
+            text("Recover unsaved edits?")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base),
+        )
+        .child(
+            text(format!(
+                "{} · {}",
+                checkpoint.workspace.display(),
+                checkpoint.file.display()
+            ))
+            .w_full()
+            .wrap_anywhere()
+            .font(k.ty.ui)
+            .color(k.c.text_muted),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Restore edits")
+                        .on_press(|s: &mut State| {
+                            let result = s.restore_checkpoint();
+                            report(s, result);
+                        })
+                        .build(k)
+                        .key("restore-checkpoint"),
+                )
+                .child(
+                    Button::new("Discard checkpoint")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| {
+                            let result = s.discard_checkpoint();
+                            report(s, result);
+                        })
+                        .build(k)
+                        .key("discard-checkpoint"),
+                ),
+        );
+    if let Some(error) = &s.error {
+        panel = panel.child(
+            text(error.clone())
+                .w_full()
+                .wrap()
+                .font(k.ty.ui)
+                .color(k.c.danger.fg),
+        );
+    }
+    col().w_full().h_full().center().fill(k.c.page).child(panel)
+}
+
+fn conflict_banner(s: &State, k: &Kit) -> El {
+    let mut banner = col()
+        .w_full()
+        .gap(10.0)
+        .px(GUTTER)
+        .py(12.0)
+        .fill(k.c.danger.bg)
+        .child(
+            text("This note changed or disappeared on disk. Your edits are still in the editor.")
+                .w_full()
+                .wrap()
+                .font(k.ty.ui)
+                .color(k.c.danger.fg),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new(if s.recovery.review.is_some() {
+                        "Hide disk changes"
+                    } else {
+                        "Review disk changes"
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut State| {
+                        if s.recovery.review.is_some() {
+                            s.recovery.review = None;
+                        } else {
+                            s.review_disk();
+                        }
+                    })
+                    .build(k)
+                    .key("review-disk-changes"),
+                )
+                .child(
+                    Button::new("Save a copy")
+                        .on_press(|s: &mut State| {
+                            start_dialog(s, "Save a copy");
+                            s.input = rune::TextEdit::new(s.recovery_copy_name());
+                            s.input.focused = true;
+                            s.input.anchor = 0;
+                        })
+                        .build(k)
+                        .key("save-recovery-copy"),
+                )
+                .child(
+                    Button::new("Discard edits…")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| start_dialog(s, "Discard unsaved edits"))
+                        .build(k)
+                        .key("discard-conflicting-edits"),
+                ),
+        );
+    if let Some(disk) = &s.recovery.review {
+        let preview = |label: &str, source: &str| {
+            col()
+                .w_full()
+                .min_w(0.0)
+                .grow(1.0)
+                .gap(6.0)
+                .max_h(160.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(text(label).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(
+                    text(source.to_owned())
+                        .w_full()
+                        .wrap_anywhere()
+                        .font(k.ty.ui)
+                        .color(k.c.text_base),
+                )
+        };
+        banner = banner.child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .child(preview("Before your edits", &s.saved))
+                .child(preview("On disk", disk)),
+        );
+    }
+    banner
+}
+
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = crate::theme::kit(s.theme, cx.system_dark());
+    if s.recovery.pending.is_some() {
+        return recovery_prompt(s, &k);
+    }
     let chrome = cx.chrome_insets();
     let leading = cx.titlebar_inset().max(chrome.leading);
     if s.settings {
@@ -702,7 +879,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(k.c.page)
         .child(header(s, &k, leading, chrome.trailing));
-    if let Some(error) = &s.error {
+    if s.recovery.conflict {
+        pane = pane.child(conflict_banner(s, &k));
+    }
+    if let Some(error) = visible_error(s).or(s.recovery.warning.as_ref()) {
         pane = pane.child(
             col()
                 .key("error-banner")
@@ -726,7 +906,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(mode) = s.dialog {
         pane = pane.child(dialog(s, mode, &k));
     }
-    pane = if s.current.is_some() {
+    pane = if s.history.is_some() {
+        pane.child(super::history_ui::view(s, &k))
+    } else if s.current.is_some() {
         pane.child(super::live::view(s, &k, cx))
             .child(status(s, &k))
     } else {
@@ -749,5 +931,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(sidebar(s, &k, controls_height));
     }
     let base = super::context::menu(s, &k, body.on_key(key).child(pane));
-    super::launcher::mount(s, &k, base)
+    super::launcher::mount(s, &k, base).on_paste_content(|s, content, tx| {
+        crate::attachments::paste(s, content, tx);
+    })
 }

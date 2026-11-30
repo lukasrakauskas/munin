@@ -2,7 +2,15 @@
 use rune::{El, Span, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, MarkdownStyle, glyphs};
 
-pub fn reading(source: &str, k: &Kit, width: f32) -> El {
+pub fn reading(
+    source: &str,
+    k: &Kit,
+    width: f32,
+    note: std::path::PathBuf,
+    block: std::ops::Range<usize>,
+    images: std::rc::Rc<std::collections::BTreeMap<String, rune::Image>>,
+) -> El {
+    let rendered = blake3::hash(source.as_bytes());
     let style = MarkdownStyle::from_kit(k)
         .body_font(TextStyle::new(15.0, 400.0).lh(25.0))
         .heading_font(1, TextStyle::new(30.0, 650.0).lh(38.0))
@@ -15,22 +23,19 @@ pub fn reading(source: &str, k: &Kit, width: f32) -> El {
         .diagram(k.c.layer_01, k.c.border_focus, k.c.text_accent);
     let code_kit = k.clone();
     Markdown::new(source)
+        .images(move |url| images.get(url).cloned())
         .code_frame(move |card, frame| {
             code_frame(card, frame.source, frame.language, frame.index, &code_kit)
         })
         .style(style)
         .scroll_wide(true)
-        .tasks_read_only()
+        .on_task_tx(
+            move |state: &mut crate::state::State, _, offset, checked, tx| {
+                crate::tasks::toggle(state, &note, block.clone(), rendered, offset, checked, tx);
+            },
+        )
         .selectable(false)
-        .on_link_tx(|s: &mut crate::state::State, url, tx| {
-            if (url.starts_with("https://")
-                || url.starts_with("http://")
-                || url.starts_with("mailto:"))
-                && let Err(e) = tx.open_url(url)
-            {
-                s.error = Some(e.to_string());
-            }
-        })
+        .on_link_tx(crate::links::follow)
         .build(k)
         .key("rendered-note")
         .w_full()

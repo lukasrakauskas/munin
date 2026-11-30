@@ -1,21 +1,30 @@
+mod attachments;
 mod capture;
 mod commands;
 mod context;
 #[cfg(test)]
 mod entry_tests;
 mod fs;
+mod history;
+mod history_ui;
 mod launcher;
 #[cfg(test)]
 mod launcher_tests;
+mod links;
 mod live;
 #[cfg(test)]
 mod live_tests;
 mod markdown;
+mod navigation;
+mod recovery;
+mod replace;
+mod search;
 mod settings;
 mod state;
 mod sync;
 #[cfg(test)]
 mod sync_ui_tests;
+mod tasks;
 mod theme;
 mod ui;
 use ui::view;
@@ -46,25 +55,12 @@ fn init() -> State {
     let mut s = prefs_path()
         .map(|p| State::read_preferences(&p))
         .unwrap_or_else(|| State::restore(None, None));
-    if let Some(p) = recovery_path().filter(|p| p.exists())
-        && let Err(e) = s.load_recovery(&p)
-    {
-        s.error = Some(format!(
-            "Could not restore unsaved edits from {}: {e}",
-            p.display()
-        ));
+    if let Some(p) = recovery_path() {
+        s.configure_recovery(p);
     }
     s
 }
-fn cleanup_recovery(s: &mut State) {
-    if let Some(p) = recovery_path() {
-        let _ = s.clear_recovery(&p);
-    }
-}
 fn report(s: &mut State, r: std::io::Result<()>) {
-    if r.is_ok() {
-        cleanup_recovery(s);
-    }
     s.error = r.err().map(|e| e.to_string());
     remember(s);
 }
@@ -84,7 +80,6 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
                     s.error = Some(e.to_string());
                     return;
                 }
-                cleanup_recovery(s);
                 if let Some(current) = s.workspace.as_ref().and_then(|p| p.canonicalize().ok())
                     && path.canonicalize().is_ok_and(|chosen| chosen == current)
                 {
@@ -95,6 +90,7 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
                 let mut next = State::restore(Some(path), None);
                 next.theme = s.theme;
                 next.sidebar = s.sidebar;
+                next.recovery = std::mem::take(&mut s.recovery);
                 *s = next;
                 remember(s);
             }
@@ -143,6 +139,10 @@ fn submit(s: &mut State) {
             .as_deref()
             .ok_or_else(|| std::io::Error::other("No entry selected"))
             .and_then(|p| s.delete_entry(p)),
+        Some("Save a copy") => s.save_recovery_copy(&name),
+        Some("Discard unsaved edits") => s.discard_checkpoint(),
+        Some("Restore deleted note") => s.restore_deleted(&name),
+        Some("Clear workspace history") => s.purge_history(),
         Some("Rename note") => s.rename_current(&name),
         Some("Delete note") => s.delete_current(),
         Some("Quick open") => match s.find_notes(&name).first() {
@@ -159,8 +159,8 @@ fn submit(s: &mut State) {
 fn close_note(s: &mut State) {
     match s.save() {
         Ok(()) => {
-            cleanup_recovery(s);
             s.current = None;
+            s.history = None;
             s.files.clear_selection();
             s.edit = TextEdit::new("");
             s.live = live::LiveEditor::default();
@@ -171,25 +171,47 @@ fn close_note(s: &mut State) {
     }
 }
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.recovery.pending.is_some() {
+        return false;
+    }
     if ev.key == rune::Key::Escape && s.settings && !s.launcher.open {
         settings::close(s);
         true
     } else if ev.key == rune::Key::Escape && s.dialog.is_some() {
         dismiss_dialog(s);
         true
+    } else if ev.key == rune::Key::Escape && s.history.is_some() && !s.launcher.open {
+        s.close_history();
+        true
     } else {
         commands::shortcut(s, ev, tx)
     }
 }
-fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let sync_changed = sync::poll(s, tx);
+fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    if s.recovery.pending.is_some() {
+        return false;
+    }
+    let was_conflicted = s.recovery.conflict;
+    let sync_changed = if s.check_recovered_disk().is_ok() {
+        let changed = sync::poll(s, tx);
+        s.finish_recovery();
+        changed
+    } else {
+        false
+    };
+    let sync_changed = sync_changed || was_conflicted != s.recovery.conflict;
+    let search_changed = search::poll(s, clock, tx);
+    let replace_changed = replace::poll(s, tx);
+    if s.sync.enabled() {
+        return sync_changed || search_changed || replace_changed;
+    }
     let Some(when) = s.changed_at else {
-        return sync_changed;
+        return sync_changed || search_changed || replace_changed;
     };
     let delay = Duration::from_millis(700);
     if when.elapsed() < delay {
         tx.wake_after(delay - when.elapsed());
-        return sync_changed;
+        return sync_changed || search_changed || replace_changed;
     }
     s.changed_at = None;
     let r = s.save();
@@ -203,21 +225,20 @@ fn main() {
     let spec = AppSpec {
         on_key: Some(key),
         poll: Some(poll),
+        setup: Some(|s, waker| s.attachment_preview.setup(waker)),
         ..AppSpec::new("Munin", (1000.0, 700.0), init, view)
     };
     App::new(spec)
         .compositor(settings::effects::PairingFx::default())
         .on_close(|s, _| {
-            if let Err(e) = s.save() {
-                match recovery_path().map(|p| s.write_recovery(&p)) {
-                    Some(Ok(())) => eprintln!("Munin: {e}. Unsaved edits saved for recovery."),
-                    Some(Err(recovery_error)) => {
-                        eprintln!("Munin: {e}. Recovery also failed: {recovery_error}")
-                    }
-                    None => eprintln!("Munin: {e}. No recovery directory available."),
+            if s.recovery.pending.is_none()
+                && let Err(e) = s.save()
+            {
+                s.checkpoint();
+                eprintln!("Munin: {e}");
+                if let Some(warning) = &s.recovery.warning {
+                    eprintln!("Munin: {warning}");
                 }
-            } else {
-                cleanup_recovery(s);
             }
             remember(s);
         })
