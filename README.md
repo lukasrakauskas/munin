@@ -16,7 +16,7 @@ This is native **block-level** live preview, not a complete clone of Obsidian/Co
 
 Code previews include a **Copy** button for fenced and indented snippets, including snippets inside quotes/lists. It copies the displayed code without the fences and does not enter edit mode. [Code-copy preview](docs/images/markdown-copy-dark.png).
 
-Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Task checkboxes are rendered read-only; use the palette's **Toggle task checkbox** action or edit their Markdown.
+Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Click a rendered task checkbox to update its Markdown. Undo restores its previous state. Choose **Workspace tasks** in the launcher to find open tasks by text or note path, then select a task to jump to its marker.
 
 [Dark live preview](docs/images/workspace-dark.png) · [Table editing](docs/images/live-table-edit.png) · [Narrow layout](docs/images/workspace-narrow.png) · [Sample note](docs/examples/rendered-note.md)
 

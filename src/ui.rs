@@ -372,6 +372,7 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
                     .placeholder("Let your thoughts take shape…", k.c.text_muted)
                     .wrap_anywhere()
                     .decorations(super::markdown::source_spans(&s.edit.text, k))
+                    .text_highlights(super::live::selection_target(&s.edit))
                     .on_edit(|s: &mut State| &mut s.edit)
                     .on_input_key(|s: &mut State, ev, tx| {
                         if ev.key == rune::Key::Escape && s.dialog.is_none() {

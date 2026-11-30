@@ -17,6 +17,7 @@ pub enum Scope {
     Actions,
     Find,
     Workspace,
+    Tasks,
 }
 #[derive(Default)]
 pub struct Launcher {
@@ -101,7 +102,7 @@ fn fuzzy(query: &str, value: &str) -> Option<i32> {
 }
 pub fn results(s: &State) -> Vec<ResultRow> {
     let raw = s.launcher.query.text.trim();
-    if s.launcher.scope == Scope::Workspace {
+    if matches!(s.launcher.scope, Scope::Workspace | Scope::Tasks) {
         return s
             .launcher
             .search
@@ -213,7 +214,7 @@ pub fn choose(s: &mut State, index: usize, tx: &mut Tx) {
     };
     choose_target(s, row.target, tx);
 }
-fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
+pub(crate) fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
     match target {
         Target::File(path) => {
             if s.current.as_ref() == Some(&path) {
@@ -274,7 +275,7 @@ fn jump(s: &mut State, range: Range<usize>, tx: &mut Tx) {
     close(s);
     s.edit.set_selection(range.start, range.end);
     live::restore_selection(s);
-    tx.scroll_into_view("input");
+    tx.scroll_key_to("editor-selection", 48.0);
     tx.focus("input", false);
 }
 fn field_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -321,6 +322,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
     let (title, placeholder) = match s.launcher.scope {
         Scope::Find => ("Find in note", "Find in this note…"),
         Scope::Workspace => ("Search workspace", "Search text across notes…"),
+        Scope::Tasks => ("Workspace tasks", "Filter open tasks by text or path…"),
         _ => (
             "Jump to anything",
             "Search notes or actions…  > commands  / files",
@@ -342,8 +344,12 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 .on_edit(|s: &mut State| &mut s.launcher.query)
                 .on_change(|s: &mut State, tx| {
                     s.launcher.active = 0;
-                    if s.launcher.scope == Scope::Workspace {
-                        s.launcher.search.schedule(s.launcher.query.text.trim(), tx);
+                    if matches!(s.launcher.scope, Scope::Workspace | Scope::Tasks) {
+                        s.launcher.search.schedule(
+                            s.launcher.query.text.trim(),
+                            s.launcher.scope == Scope::Tasks,
+                            tx,
+                        );
                     }
                     tx.scroll_to_y("palette-results", 0.0);
                 })
@@ -352,7 +358,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 .build(k)
                 .key("palette-search"),
         );
-    if s.launcher.scope != Scope::Find {
+    if !matches!(s.launcher.scope, Scope::Find | Scope::Tasks) {
         let mut tabs = row().px(12.0).gap(4.0).h(36.0).center_y();
         for (scope, label) in [
             (Scope::All, "All"),
@@ -377,7 +383,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                         s.launcher.query.focused = true;
                         s.launcher.search = Search::default();
                         if scope == Scope::Workspace {
-                            s.launcher.search.schedule(s.launcher.query.text.trim(), tx);
+                            s.launcher
+                                .search
+                                .schedule(s.launcher.query.text.trim(), false, tx);
                         } else if s.launcher.files.is_none() {
                             s.launcher.files = Some(s.find_notes(""));
                         }
@@ -414,6 +422,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 Scope::Workspace if s.launcher.search.loading => "Searching…",
                 Scope::Workspace if s.launcher.search.error.is_some() => "Search unavailable",
                 Scope::Workspace => "No matches in the workspace",
+                Scope::Tasks if s.launcher.search.loading => "Finding open tasks…",
+                Scope::Tasks if s.launcher.search.error.is_some() => "Tasks unavailable",
+                Scope::Tasks => "No matching open tasks",
                 _ => "No matching files or actions",
             })
             .w_full()
@@ -488,7 +499,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
         list = list.child(item);
     }
     body = body.child(list);
-    if s.launcher.scope == Scope::Workspace {
+    if matches!(s.launcher.scope, Scope::Workspace | Scope::Tasks) {
         let mut notes = Vec::new();
         let search = &s.launcher.search;
         if search.results.truncated {

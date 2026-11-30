@@ -16,6 +16,7 @@ pub enum Action {
     Commands,
     Find,
     SearchWorkspace,
+    WorkspaceTasks,
     Sidebar,
     Close,
     Rename,
@@ -50,9 +51,11 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
-            Action::NewNote | Action::NewFolder | Action::Refresh | Action::SearchWorkspace => {
-                s.workspace.is_some()
-            }
+            Action::NewNote
+            | Action::NewFolder
+            | Action::Refresh
+            | Action::SearchWorkspace
+            | Action::WorkspaceTasks => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
     }
@@ -87,6 +90,12 @@ pub fn registry() -> Vec<Command> {
             "Search workspace",
             Some("mod+shift+f"),
             "find text across notes contents",
+        ),
+        (
+            WorkspaceTasks,
+            "Workspace tasks",
+            None,
+            "open checkboxes todo checklist",
         ),
         (
             Edit,
@@ -278,6 +287,10 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Commands => launcher::open(s, Scope::Actions),
         Find => launcher::open(s, Scope::Find),
         SearchWorkspace => launcher::open(s, Scope::Workspace),
+        WorkspaceTasks => {
+            launcher::open(s, Scope::Tasks);
+            s.launcher.search.schedule("", true, tx);
+        }
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
         Rename => crate::start_dialog(s, "Rename note"),

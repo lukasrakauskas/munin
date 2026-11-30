@@ -16,6 +16,7 @@ mod state;
 mod sync;
 #[cfg(test)]
 mod sync_ui_tests;
+mod tasks;
 mod theme;
 mod ui;
 use ui::view;

@@ -77,9 +77,9 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn schedule(&mut self, query: &str, tx: &mut Tx) {
+    pub fn schedule(&mut self, query: &str, tasks: bool, tx: &mut Tx) {
         *self = Self::default();
-        if !query.is_empty() {
+        if tasks || !query.is_empty() {
             self.loading = true;
             self.next_scan = Some(tx.clock() + DEBOUNCE);
             tx.wake_at(tx.clock() + DEBOUNCE);
@@ -88,7 +88,8 @@ impl Search {
 }
 
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    if !s.launcher.open || s.launcher.scope != crate::launcher::Scope::Workspace {
+    let tasks = s.launcher.scope == crate::launcher::Scope::Tasks;
+    if !s.launcher.open || (!tasks && s.launcher.scope != crate::launcher::Scope::Workspace) {
         s.launcher.search = Search::default();
         return false;
     }
@@ -144,7 +145,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let query = s.launcher.query.text.trim().to_owned();
     let buffer = dirty_buffer(s);
     let search = &mut s.launcher.search;
-    match Job::start(move |stop| scan(&root, &query, buffer, stop)) {
+    match Job::start(move |stop| scan(&root, &query, buffer, tasks, stop)) {
         Ok(worker) => {
             search.worker = Some(worker);
             tx.wake_after(WORKER_POLL);
@@ -169,6 +170,7 @@ fn scan(
     root: &Path,
     query: &str,
     buffer: Option<(PathBuf, String)>,
+    tasks: bool,
     stop: &AtomicBool,
 ) -> io::Result<Results> {
     let mut results = Results::default();
@@ -198,7 +200,11 @@ fn scan(
             &source
         };
         let remaining = RESULT_LIMIT - results.hits.len();
-        let ranges = insensitive_matches(text, query, remaining + 1);
+        let ranges = if tasks {
+            crate::tasks::open_markers(text, &path, query, remaining + 1)
+        } else {
+            insensitive_matches(text, query, remaining + 1)
+        };
         if ranges.is_empty() {
             continue;
         }
@@ -304,7 +310,7 @@ mod tests {
         std::fs::write(root.join("current.md"), "only on disk").unwrap();
         let stop = AtomicBool::new(false);
         let buffer = Some(("current.md".into(), "Needle 🐦 unsaved".into()));
-        let found = scan(root, "needle", buffer.clone(), &stop).unwrap();
+        let found = scan(root, "needle", buffer.clone(), false, &stop).unwrap();
         assert_eq!(found.hits[0].path, Path::new("current.md"));
         assert_eq!(found.hits[0].snippet, "Needle 🐦 unsaved");
         assert_eq!(found.hits[1].path, Path::new("old.md"));
@@ -312,13 +318,24 @@ mod tests {
         let renamed = root.join("new.md");
         std::fs::rename(original, &renamed).unwrap();
         assert_eq!(
-            scan(root, "needle", None, &stop).unwrap().hits[0].path,
+            scan(root, "needle", None, false, &stop).unwrap().hits[0].path,
             Path::new("new.md")
         );
         std::fs::write(&renamed, "new text").unwrap();
-        assert_eq!(scan(root, "needle", buffer, &stop).unwrap().hits.len(), 1);
+        assert_eq!(
+            scan(root, "needle", buffer, false, &stop)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
         std::fs::remove_file(renamed).unwrap();
-        assert!(scan(root, "new text", None, &stop).unwrap().hits.is_empty());
+        assert!(
+            scan(root, "new text", None, false, &stop)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
     }
 
     #[test]
