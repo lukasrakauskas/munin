@@ -276,11 +276,28 @@ fn apply_file(root: &Path, file: &FilePlan, with: &str) -> io::Result<OutcomeSta
         .set_permissions(std::fs::metadata(&full)?.permissions())?;
     temp.write_all(&output)?;
     temp.as_file().sync_all()?;
-    // Check the original again immediately before replacing it.
-    if fs::markdown_file(root, &file.path).and_then(std::fs::read)? != source {
+    let written = crate::history::retain_before(
+        root,
+        crate::history::Kind::Revision,
+        &file.path,
+        &source,
+        || {
+            if fs::markdown_file(root, &file.path).and_then(std::fs::read)? != source {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "File changed after preview",
+                ));
+            }
+            temp.persist(full).map_err(|error| error.error)?;
+            Ok(())
+        },
+    );
+    if let Err(error) = &written
+        && error.kind() == io::ErrorKind::WouldBlock
+    {
         return Ok(changed());
     }
-    temp.persist(full).map_err(|error| error.error)?;
+    written?;
     Ok(OutcomeState::Changed(file.selected))
 }
 

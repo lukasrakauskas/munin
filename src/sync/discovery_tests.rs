@@ -127,6 +127,7 @@ fn discovery_refreshes_known_routes_but_never_grants_trust_or_renames_a_peer() {
     let old = EndpointAddr::from(known).with_ip_addr("127.0.0.1:1111".parse().unwrap());
     let new = EndpointAddr::from(known).with_ip_addr("127.0.0.1:2222".parse().unwrap());
     let state = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: automerge::AutoCommit::new(),
         auth: Default::default(),
         name: "This device".into(),
