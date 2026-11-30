@@ -38,6 +38,8 @@ Inserting a replacement creates a new copy, unless the same image already exists
 
 **Ctrl/Cmd+Shift+F** or the launcher's **Content** tab searches text across workspace notes, including unsaved edits to the current note. Each result shows the note's path and matching context. Press Enter or click a result to jump to the match. Search runs locally and refreshes while open so external edits, renames and deletions appear.
 
+Choose **Find and replace** from workspace search or the command palette. Enter literal, case-sensitive text and choose **Preview** to see the before and after snippets in saved notes. Use each checkbox to include or exclude a match or a whole file. **Apply selected** reports which notes changed and which could not be updated. Save any open edits before previewing that note. If a file changed since the preview, review a fresh preview before applying replacements to it. Leave **Replace with** empty to remove the matching text.
+
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
 ## Shortcuts

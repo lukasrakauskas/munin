@@ -17,6 +17,7 @@ pub enum Scope {
     Actions,
     Find,
     Workspace,
+    Replace,
 }
 #[derive(Default)]
 pub struct Launcher {
@@ -26,6 +27,7 @@ pub struct Launcher {
     pub active: usize,
     files: Option<Vec<PathBuf>>,
     pub search: Search,
+    pub replace: crate::replace::Replace,
 }
 #[derive(Clone)]
 pub enum Target {
@@ -62,13 +64,18 @@ pub fn open(s: &mut State, scope: Scope) {
         active: 0,
         files,
         search: Search::default(),
+        replace: crate::replace::Replace::default(),
     };
+    if scope == Scope::Replace {
+        s.launcher.replace.set_find("");
+    }
 }
 pub fn close(s: &mut State) {
     s.launcher.open = false;
     s.launcher.query.focused = false;
     s.launcher.query.cancel_composition();
     s.launcher.search = Search::default();
+    s.launcher.replace = crate::replace::Replace::default();
     if !s.settings {
         live::focus(s);
     }
@@ -316,6 +323,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
     if !s.launcher.open {
         return base;
     }
+    if s.launcher.scope == Scope::Replace {
+        return crate::replace::mount(s, k, base);
+    }
     let rows = results(s);
     let active = s.launcher.active.min(rows.len().saturating_sub(1));
     let (title, placeholder) = match s.launcher.scope {
@@ -385,6 +395,19 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                     })
                     .build(k)
                     .key(format!("palette-scope-{label}")),
+            );
+        }
+        if s.launcher.scope == Scope::Workspace {
+            tabs = tabs.child(el().grow(1.0)).child(
+                Button::new("Find and replace")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(|s: &mut State| {
+                        let query = s.launcher.query.text.trim().to_owned();
+                        open(s, Scope::Replace);
+                        s.launcher.replace.set_find(query);
+                    })
+                    .build(k)
+                    .key("workspace-replace-action"),
             );
         }
         body = body.child(tabs);

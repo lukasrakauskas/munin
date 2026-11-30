@@ -54,7 +54,7 @@ pub fn markdown_file(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         let std::path::Component::Normal(name) = component else {
             return Err(io::Error::other("Invalid workspace path"));
         };
-        if name == crate::sync::store::META {
+        if name == crate::sync::store::META || name == crate::attachments::DIR {
             return Err(io::Error::other("Workspace metadata is private"));
         }
         full.push(name);
