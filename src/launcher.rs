@@ -16,6 +16,9 @@ pub enum Scope {
     Files,
     Actions,
     Find,
+    Link,
+    Backlinks,
+    Outline,
     Workspace,
     Tasks,
     Replace,
@@ -35,6 +38,8 @@ pub enum Target {
     File(PathBuf),
     Action(Action),
     Match(Range<usize>),
+    Link(PathBuf),
+    Heading(usize),
     WorkspaceMatch(Hit),
 }
 #[derive(Clone)]
@@ -55,7 +60,11 @@ pub fn open(s: &mut State, scope: Scope) {
     s.input.focused = false;
     s.sync.name_input.focused = false;
     s.sync.pair_input.focused = false;
-    let files = matches!(scope, Scope::All | Scope::Files).then(|| s.find_notes(""));
+    let files = match scope {
+        Scope::Backlinks => Some(crate::links::backlinks(s)),
+        Scope::All | Scope::Files | Scope::Link => Some(s.find_notes("")),
+        _ => None,
+    };
     let mut query = TextEdit::new("");
     query.focused = true;
     s.launcher = Launcher {
@@ -126,7 +135,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             })
             .collect();
     }
-    let (scope, query) = if s.launcher.scope != Scope::Find {
+    let (scope, query) = if matches!(s.launcher.scope, Scope::All | Scope::Files | Scope::Actions) {
         if let Some(q) = raw.strip_prefix('>') {
             (Scope::Actions, q.trim())
         } else if let Some(q) = raw.strip_prefix('/') {
@@ -135,7 +144,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             (s.launcher.scope, raw)
         }
     } else {
-        (Scope::Find, raw)
+        (s.launcher.scope, raw)
     };
     if scope == Scope::Find {
         return search::insensitive_matches(&s.edit.text, query, search::RESULT_LIMIT)
@@ -160,6 +169,27 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             })
             .collect();
     }
+    if scope == Scope::Outline {
+        return crate::links::headings(&s.edit.text)
+            .into_iter()
+            .filter_map(|heading| {
+                let score = fuzzy(query, &heading.title)?;
+                let level = heading.level as usize;
+                Some(ResultRow {
+                    title: if heading.title.is_empty() {
+                        "(Untitled heading)".into()
+                    } else {
+                        heading.title
+                    },
+                    detail: format!("Heading {level}"),
+                    hint: format!("H{level}"),
+                    target: Target::Heading(heading.start),
+                    enabled: true,
+                    score,
+                })
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     if scope != Scope::Actions {
         let mut files = s.launcher.files.as_deref().unwrap_or_default().to_vec();
@@ -174,9 +204,18 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             if let Some(score) = fuzzy(query, &name) {
                 out.push(ResultRow {
                     title: name,
-                    detail: "Markdown note".into(),
+                    detail: match scope {
+                        Scope::Backlinks => "Links to this note",
+                        Scope::Link => "Insert relative Markdown link",
+                        _ => "Markdown note",
+                    }
+                    .into(),
                     hint: "↵".into(),
-                    target: Target::File(path),
+                    target: if scope == Scope::Link {
+                        Target::Link(path)
+                    } else {
+                        Target::File(path)
+                    },
                     enabled: true,
                     score,
                 });
@@ -184,7 +223,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
         }
     }
     let mut actions = Vec::new();
-    if scope != Scope::Files {
+    if matches!(scope, Scope::All | Scope::Actions) {
         for c in commands::registry() {
             if let Some(score) = fuzzy(query, c.title)
                 .into_iter()
@@ -238,6 +277,20 @@ pub(crate) fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
             live::at(s, 0);
             tx.scroll_to_y("editor-scroll", 0.0);
             tx.focus("input", false);
+        }
+        Target::Heading(at) => {
+            if let Some(note) = s.current.clone() {
+                s.navigation.record(note, s.edit.focus);
+            }
+            close(s);
+            crate::links::reveal(s, at, tx);
+        }
+        Target::Link(path) => {
+            let Some(source) = s.current.clone() else {
+                return;
+            };
+            close(s);
+            commands::mutate(s, tx, |doc| crate::links::insert(doc, &source, &path));
         }
         Target::Action(action) => {
             close(s);
@@ -331,6 +384,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
     let active = s.launcher.active.min(rows.len().saturating_sub(1));
     let (title, placeholder) = match s.launcher.scope {
         Scope::Find => ("Find in note", "Find in this note…"),
+        Scope::Link => ("Insert link to note", "Search notes to link…"),
+        Scope::Backlinks => ("Backlinks", "Filter linking notes…"),
+        Scope::Outline => ("Note outline", "Filter headings…"),
         Scope::Workspace => ("Search workspace", "Search text across notes…"),
         Scope::Tasks => ("Workspace tasks", "Filter open tasks by text or path…"),
         _ => (
@@ -368,7 +424,10 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 .build(k)
                 .key("palette-search"),
         );
-    if !matches!(s.launcher.scope, Scope::Find | Scope::Tasks) {
+    if matches!(
+        s.launcher.scope,
+        Scope::All | Scope::Files | Scope::Actions | Scope::Workspace
+    ) {
         let mut tabs = row().px(12.0).gap(4.0).h(36.0).center_y();
         for (scope, label) in [
             (Scope::All, "All"),
@@ -448,6 +507,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 Scope::Tasks if s.launcher.search.loading => "Finding open tasks…",
                 Scope::Tasks if s.launcher.search.error.is_some() => "Tasks unavailable",
                 Scope::Tasks => "No matching open tasks",
+                Scope::Backlinks => "No matching backlinks",
+                Scope::Link => "No matching notes",
+                Scope::Outline => "No matching headings",
                 _ => "No matching files or actions",
             })
             .w_full()

@@ -42,6 +42,12 @@ Choose **Find and replace** from workspace search or the command palette. Enter 
 
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
+## Note links
+
+Choose **Insert link to note** in the launcher to search workspace notes and insert a standard relative Markdown link. Links can include a heading fragment such as `#quick-start`. Choose **Backlinks** to open notes that link to the current path. Relative links use the paths in the Markdown source, so after a rename or move you may need to update affected links.
+
+Use **Back** and **Forward** in the launcher or Ctrl/Cmd+Alt+Left/Right to return to an earlier reading position. **Note outline** lists the current headings by level and jumps to the heading you select.
+
 ## Shortcuts
 
 `Ctrl` on Windows/Linux; `Cmd` on macOS. Supported bindings follow Obsidian's command palette, quick switcher and editing conventions. **K is deliberately overridden for the combined launcher requested for Munin**, rather than Obsidian's insert-link shortcut; insert links through the palette.

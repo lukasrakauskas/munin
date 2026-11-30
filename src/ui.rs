@@ -340,7 +340,7 @@ fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
 pub(super) fn editor(s: &State, k: &Kit) -> El {
     // One bounded viewport, with gutters INSIDE its content. No auto-growing form shell:
     // both the painted surface and scroll hit area fill the available pane.
-    col()
+    let viewport = col()
         .key("editor-scroll")
         .w_full()
         .grow(1.0)
@@ -398,7 +398,8 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
                     })
                     .on_input_change(super::live::changed),
             ),
-        )
+        );
+    s.navigation.watch_scroll(viewport)
 }
 
 fn visible_error(s: &State) -> Option<&String> {

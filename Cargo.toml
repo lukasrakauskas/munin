@@ -16,6 +16,7 @@ automerge = "0.12"
 iroh = "1.4"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util"] }
 base64 = "0.22"
+percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
 fs2 = "0.4"
 constant_time_eq = "0.4"

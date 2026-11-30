@@ -26,6 +26,11 @@ pub enum Action {
     Italic,
     Code,
     Link,
+    ExternalLink,
+    Backlinks,
+    Back,
+    Forward,
+    Outline,
     Image,
     Checkbox,
     Heading1,
@@ -55,6 +60,8 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
+            Action::Back => s.navigation.can_go(false),
+            Action::Forward => s.navigation.can_go(true),
             Action::NewNote
             | Action::NewFolder
             | Action::Refresh
@@ -152,7 +159,37 @@ pub fn registry() -> Vec<Command> {
             "recover restore deleted notes",
         ),
         (Code, "Toggle inline code", None, "format backticks"),
-        (Link, "Insert link", None, "format url markdown"),
+        (
+            Link,
+            "Insert link to note",
+            None,
+            "format internal relative markdown",
+        ),
+        (ExternalLink, "Insert web link", None, "format url markdown"),
+        (
+            Backlinks,
+            "Backlinks",
+            None,
+            "notes linking here references",
+        ),
+        (
+            Back,
+            "Back",
+            Some(crate::navigation::BACK),
+            "previous note reading history",
+        ),
+        (
+            Forward,
+            "Forward",
+            Some(crate::navigation::FORWARD),
+            "next note reading history",
+        ),
+        (
+            Outline,
+            "Note outline",
+            None,
+            "headings sections table of contents",
+        ),
         (Image, "Insert image…", None, "attach local file screenshot"),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
@@ -181,6 +218,12 @@ pub fn registry() -> Vec<Command> {
     .collect()
 }
 pub fn hint(shortcut: &str) -> String {
+    if matches!(
+        shortcut,
+        crate::navigation::BACK | crate::navigation::FORWARD
+    ) {
+        return Chord::parse(shortcut).map_or_else(|_| shortcut.into(), |chord| chord.label());
+    }
     if cfg!(target_os = "macos") {
         shortcut
             .replace("mod+", "⌘")
@@ -334,7 +377,15 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Bold => mutate(s, tx, |d| mark(d, "**")),
         Italic => mutate(s, tx, |d| mark(d, "*")),
         Code => mutate(s, tx, |d| mark(d, "`")),
-        Link => mutate(s, tx, |d| {
+        Link => {
+            live::sync_selection(s);
+            launcher::open(s, Scope::Link);
+        }
+        Backlinks => launcher::open(s, Scope::Backlinks),
+        Back => crate::navigation::step(s, false, tx),
+        Forward => crate::navigation::step(s, true, tx),
+        Outline => launcher::open(s, Scope::Outline),
+        ExternalLink => mutate(s, tx, |d| {
             let (a, b) = d.range();
             let label = if a == b {
                 "link text".into()

@@ -9,10 +9,12 @@ mod history_ui;
 mod launcher;
 #[cfg(test)]
 mod launcher_tests;
+mod links;
 mod live;
 #[cfg(test)]
 mod live_tests;
 mod markdown;
+mod navigation;
 mod recovery;
 mod replace;
 mod search;
