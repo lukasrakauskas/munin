@@ -33,6 +33,8 @@ pub enum Action {
     Theme,
     Refresh,
     Settings,
+    NoteHistory,
+    RecentlyDeleted,
 }
 pub struct Command {
     pub action: Action,
@@ -49,7 +51,9 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
-            Action::NewNote | Action::NewFolder | Action::Refresh => s.workspace.is_some(),
+            Action::NewNote | Action::NewFolder | Action::Refresh | Action::RecentlyDeleted => {
+                s.workspace.is_some()
+            }
             _ => s.current.is_some(),
         }
     }
@@ -109,6 +113,18 @@ pub fn registry() -> Vec<Command> {
         ),
         (Rename, "Rename note", None, "change name"),
         (Delete, "Delete note…", None, "remove file confirmation"),
+        (
+            NoteHistory,
+            "Note history",
+            None,
+            "version revision restore previous",
+        ),
+        (
+            RecentlyDeleted,
+            "Recently deleted",
+            None,
+            "recover restore deleted notes",
+        ),
         (Code, "Toggle inline code", None, "format backticks"),
         (Link, "Insert link", None, "format url markdown"),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
@@ -272,6 +288,8 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Close => crate::close_note(s),
         Rename => crate::start_dialog(s, "Rename note"),
         Delete => crate::start_dialog(s, "Delete note"),
+        NoteHistory => crate::history_ui::open(s, crate::history::Kind::Revision),
+        RecentlyDeleted => crate::history_ui::open(s, crate::history::Kind::Deleted),
         Bold => mutate(s, tx, |d| mark(d, "**")),
         Italic => mutate(s, tx, |d| mark(d, "*")),
         Code => mutate(s, tx, |d| mark(d, "`")),

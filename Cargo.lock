@@ -2746,6 +2746,7 @@ dependencies = [
  "automerge",
  "base64 0.22.1",
  "blake3",
+ "chrono",
  "constant_time_eq",
  "directories",
  "fs2",

@@ -3,6 +3,8 @@ mod context;
 #[cfg(test)]
 mod entry_tests;
 mod fs;
+mod history;
+mod history_ui;
 mod launcher;
 #[cfg(test)]
 mod launcher_tests;
@@ -127,6 +129,8 @@ fn submit(s: &mut State) {
             .and_then(|p| s.delete_entry(p)),
         Some("Save a copy") => s.save_recovery_copy(&name),
         Some("Discard unsaved edits") => s.discard_checkpoint(),
+        Some("Restore deleted note") => s.restore_deleted(&name),
+        Some("Clear workspace history") => s.purge_history(),
         Some("Rename note") => s.rename_current(&name),
         Some("Delete note") => s.delete_current(),
         Some("Quick open") => match s.find_notes(&name).first() {
@@ -144,6 +148,7 @@ fn close_note(s: &mut State) {
     match s.save() {
         Ok(()) => {
             s.current = None;
+            s.history = None;
             s.files.clear_selection();
             s.edit = TextEdit::new("");
             s.live = live::LiveEditor::default();
@@ -162,6 +167,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         true
     } else if ev.key == rune::Key::Escape && s.dialog.is_some() {
         dismiss_dialog(s);
+        true
+    } else if ev.key == rune::Key::Escape && s.history.is_some() && !s.launcher.open {
+        s.close_history();
         true
     } else {
         commands::shortcut(s, ev, tx)

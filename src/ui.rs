@@ -523,7 +523,12 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
         .fill(k.c.layer_01)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(text(mode).font(k.ty.body_medium).color(k.c.text_base));
-    if mode == "Discard unsaved edits" {
+    if mode == "Clear workspace history" {
+        d = d.child(
+            text("Permanently remove all saved revisions and deleted-note copies for this workspace from this device?")
+                .w_full().wrap().font(k.ty.ui).color(k.c.text_muted),
+        );
+    } else if mode == "Discard unsaved edits" {
         d = d.child(
             text("Discard the edits in the editor and use the version on disk?")
                 .w_full()
@@ -535,14 +540,14 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
         d = d.child(
             text(if mode == "Delete entry" {
                 format!(
-                    "Delete {}? Only empty folders can be deleted. This cannot be undone.",
+                    "Delete {}? Notes can be recovered from Recently deleted. Only empty folders can be deleted.",
                     s.dialog_target
                         .as_deref()
                         .unwrap_or_else(|| std::path::Path::new(""))
                         .display()
                 )
             } else {
-                "Delete the current note? This cannot be undone.".into()
+                "Delete the current note? You can recover it from Recently deleted.".into()
             })
             .w_full()
             .wrap_anywhere()
@@ -610,6 +615,10 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
             .child(
                 Button::new(if mode.starts_with("Delete ") {
                     "Delete"
+                } else if mode == "Clear workspace history" {
+                    "Clear history"
+                } else if mode == "Restore deleted note" {
+                    "Restore note"
                 } else if mode == "Discard unsaved edits" {
                     "Discard edits"
                 } else if mode == "Save a copy" {
@@ -840,7 +849,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(mode) = s.dialog {
         pane = pane.child(dialog(s, mode, &k));
     }
-    pane = if s.current.is_some() {
+    pane = if s.history.is_some() {
+        pane.child(super::history_ui::view(s, &k))
+    } else if s.current.is_some() {
         pane.child(super::live::view(s, &k, cx))
             .child(status(s, &k))
     } else {

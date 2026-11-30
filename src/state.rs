@@ -1,3 +1,4 @@
+use crate::history::{self, Kind};
 use rune::TextEdit;
 use rune_kit::{FileNode, TreeModel};
 
@@ -40,6 +41,7 @@ pub struct State {
     pub input: TextEdit,
     pub changed_at: Option<std::time::Instant>,
     pub recovery: crate::recovery::Recovery,
+    pub history: Option<history::Panel>,
     pub settings: bool,
     pub settings_tab: crate::settings::Tab,
     pub sync: crate::sync::Sync,
@@ -114,6 +116,7 @@ impl State {
             input: TextEdit::new(""),
             changed_at: None,
             recovery: Default::default(),
+            history: None,
             settings: false,
             settings_tab: crate::settings::Tab::default(),
             sync,
@@ -265,7 +268,8 @@ impl State {
             // Never recursively remove a folder, including non-Markdown files hidden by the tree.
             std::fs::remove_dir(full)?;
         } else {
-            std::fs::remove_file(full)?;
+            let bytes = std::fs::read(&full)?;
+            self.remove_note(entry, &full, &bytes)?;
         }
         self.refresh()
     }
@@ -301,12 +305,22 @@ impl State {
         if std::fs::read_to_string(&path)? != self.saved {
             return Err(io::Error::other("File changed on disk"));
         }
-        std::fs::remove_file(path)?;
+        self.remove_note(current, &path, self.saved.as_bytes())?;
+        self.history = None;
         self.current = None;
         self.edit = TextEdit::new("");
         self.live = crate::live::LiveEditor::default();
         self.saved.clear();
         self.refresh()
+    }
+    fn remove_note(&self, relative: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let root = self.workspace.as_ref().unwrap();
+        history::retain_before(root, Kind::Deleted, relative, bytes, || {
+            if std::fs::read(path)? != bytes {
+                return Err(io::Error::other("File changed on disk"));
+            }
+            std::fs::remove_file(path)
+        })
     }
     pub fn refresh(&mut self) -> io::Result<()> {
         let mut tree = TreeModel::new().key("files");
@@ -391,7 +405,18 @@ impl State {
         tmp.write_all(self.edit.text.as_bytes())?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&path).map_err(|e| e.error)?;
+        history::retain_before(
+            self.workspace.as_ref().unwrap(),
+            Kind::Revision,
+            self.current.as_ref().unwrap(),
+            &self.saved,
+            || {
+                if std::fs::read_to_string(&path)? != self.saved {
+                    return Err(io::Error::other("The note changed on disk"));
+                }
+                tmp.persist(&path).map(|_| ()).map_err(|e| e.error)
+            },
+        )?;
         self.saved = self.edit.text.clone();
         Ok(())
     }
@@ -428,6 +453,7 @@ impl State {
         self.saved = text;
         self.current = Some(path.to_path_buf());
         self.settings = false;
+        self.history = None;
         self.recents.retain(|p| p != path);
         self.recents.insert(0, path.to_path_buf());
         self.recents.truncate(32);

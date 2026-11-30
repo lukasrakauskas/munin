@@ -1,4 +1,5 @@
 //! Durable CRDT and the strictly workspace-relative Markdown materialization boundary.
+use crate::history::{self, Kind};
 use automerge::{
     AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
 };
@@ -367,11 +368,42 @@ impl Store {
                 ));
             }
             let full = self.safe_path(path, true)?;
-            atomic(&full, note.text.as_bytes())?;
+            if let Some(previous) = disk.get(path) {
+                history::retain_before(
+                    &self.root,
+                    Kind::Revision,
+                    Path::new(path),
+                    previous,
+                    || {
+                        check_unchanged(&full, previous)?;
+                        atomic(&full, note.text.as_bytes())
+                    },
+                )?;
+            } else {
+                atomic(&full, note.text.as_bytes())?;
+            }
         }
-        for path in self.manifest.keys() {
-            if !desired.contains_key(path) && disk.contains_key(path) {
-                fs::remove_file(self.safe_path(path, false)?)?;
+        let remaining_ids: BTreeSet<_> = desired.values().map(|note| &note.id).collect();
+        for (path, old) in &self.manifest {
+            if !desired.contains_key(path)
+                && let Some(previous) = disk.get(path)
+            {
+                let full = self.safe_path(path, false)?;
+                if remaining_ids.contains(&old.id) {
+                    check_unchanged(&full, previous)?;
+                    fs::remove_file(full)?;
+                } else {
+                    history::retain_before(
+                        &self.root,
+                        Kind::Deleted,
+                        Path::new(path),
+                        previous,
+                        || {
+                            check_unchanged(&full, previous)?;
+                            fs::remove_file(full)
+                        },
+                    )?;
+                }
             }
         }
         self.manifest = desired;
@@ -380,6 +412,15 @@ impl Store {
         self.observed = None;
         self.persist()
     }
+}
+
+fn check_unchanged(path: &Path, previous: &str) -> io::Result<()> {
+    if fs::read_to_string(path)? != previous {
+        return Err(err(
+            "Files changed during sync; retrying without overwriting them",
+        ));
+    }
+    Ok(())
 }
 
 fn object(doc: &AutoCommit, id: &str) -> io::Result<ObjId> {
