@@ -92,6 +92,7 @@ pub fn validate_path(path: &str) -> io::Result<()> {
         let stem = part.split('.').next().unwrap().to_ascii_uppercase();
         if part.is_empty()
             || part == META
+            || part == crate::attachments::DIR
             || part.ends_with(['.', ' '])
             || part.chars().any(char::is_control)
             || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")

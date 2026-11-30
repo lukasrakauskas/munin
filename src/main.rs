@@ -1,3 +1,4 @@
+mod attachments;
 mod commands;
 mod context;
 #[cfg(test)]
@@ -200,6 +201,7 @@ fn main() {
     let spec = AppSpec {
         on_key: Some(key),
         poll: Some(poll),
+        setup: Some(|s, waker| s.attachment_preview.setup(waker)),
         ..AppSpec::new("Munin", (1000.0, 700.0), init, view)
     };
     App::new(spec)

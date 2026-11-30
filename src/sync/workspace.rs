@@ -1,5 +1,6 @@
 //! Owns the sync store and serializes disk, editor, and remote changes off the UI thread.
 use super::store::{Note, Store, err};
+use crate::attachments::{self, Images};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -16,16 +17,19 @@ use std::{
 
 const AUDIT_INTERVAL: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 pub(super) struct View {
-    pub notes: BTreeMap<String, Note>,
+    pub notes: Arc<BTreeMap<String, Note>>,
+    pub images: Arc<Images>,
     pub snapshot: Arc<[u8]>,
     heads: Vec<automerge::ChangeHash>,
 }
 
 impl View {
-    fn read(store: &mut Store) -> io::Result<Arc<Self>> {
+    fn read(store: &mut Store, images: Arc<Images>) -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
-            notes: store.notes()?,
+            notes: Arc::new(store.notes()?),
+            images,
             snapshot: store.snapshot().into(),
             heads: store.heads(),
         }))
@@ -50,12 +54,14 @@ pub(super) struct Reconcile {
     pub explicit: bool,
     pub edit: Option<BufferEdit>,
     pub remote: Vec<Vec<u8>>,
+    pub images: Images,
 }
 
 pub(super) struct Completed {
     pub view: Arc<View>,
     pub edit: Option<BufferEdit>,
     pub result: io::Result<()>,
+    pub attachment_error: Option<String>,
 }
 
 struct Request {
@@ -79,7 +85,9 @@ impl Workspace {
                 let mut store = Store::open(&root)?;
                 store.scan()?;
                 store.materialize()?;
-                let view = View::read(&mut store)?;
+                let mut view = View::read(&mut store, Arc::new(Images::new()))?;
+                let images = attachments::local_images(&root, &attachments::referenced(&view.notes));
+                Arc::make_mut(&mut view).images = Arc::new(images);
                 Ok((store, view))
             })();
             let (mut store, mut view) = match prepared {
@@ -95,6 +103,7 @@ impl Workspace {
             let mut last_audit = Instant::now();
             let mut retry = false;
             let mut pending = VecDeque::new();
+            let mut attachment_error = None;
             while let Ok(Request { mut input, reply }) = inbox.recv() {
                 pending.extend(input.remote);
                 let audit = last_audit.elapsed() >= AUDIT_INTERVAL;
@@ -121,7 +130,7 @@ impl Workspace {
                             }
                             store.materialize_cached()?;
                             if view.heads != store.heads() {
-                                view = View::read(&mut store)?;
+                                view = View::read(&mut store, view.images.clone())?;
                             }
                         }
                         Ok(())
@@ -129,11 +138,25 @@ impl Workspace {
                 } else {
                     Ok(())
                 };
+                if !input.images.is_empty() {
+                    attachment_error = None;
+                    for (key, bytes) in &input.images {
+                        if let Err(error) = attachments::install(&root, key, bytes) {
+                            attachment_error = Some(format!("Could not save a synced image: {error}"));
+                        }
+                    }
+                }
+                if force || notified || watcher.is_none() || input.explicit || !input.images.is_empty() {
+                    let images = attachments::local_images(&root, &attachments::referenced(&view.notes));
+                    if images.keys().ne(view.images.keys()) {
+                        Arc::make_mut(&mut view).images = Arc::new(images);
+                    }
+                }
                 retry = result.is_err();
                 if audit && !retry {
                     last_audit = Instant::now();
                 }
-                let _ = reply.send(Completed { view: view.clone(), edit: input.edit, result });
+                let _ = reply.send(Completed { view: view.clone(), edit: input.edit, result, attachment_error: attachment_error.clone() });
             }
         })?;
         let worker = Self {

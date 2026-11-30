@@ -1,5 +1,9 @@
 //! Authenticated, bounded Automerge sync over iroh. No filesystem work on this thread.
-use super::store::{MAX_BYTES, err};
+use super::{
+    images::{self, AttachmentSync, Inbox},
+    store::{self, MAX_BYTES, Note, err},
+};
+use crate::attachments::Images;
 use automerge::{
     AutoCommit,
     sync::{Message, State as SyncState, SyncDoc},
@@ -102,10 +106,12 @@ pub struct SessionState {
     pub doc: AutoCommit,
     pub auth: Authorization,
     pub name: String,
+    pub(super) attachments: AttachmentSync,
 }
 pub(super) type Shared = Arc<Mutex<SessionState>>;
 pub enum Command {
     Snapshot(Arc<[u8]>),
+    Images(Arc<Images>),
     Invite,
     RevokeInvite,
     Pair(Ticket),
@@ -131,6 +137,7 @@ pub struct Worker {
     pub commands: channel::UnboundedSender<Command>,
     pub events: mpsc::Receiver<Event>,
     stop: watch::Sender<bool>,
+    inbox: Inbox,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -148,15 +155,31 @@ impl Worker {
                 commands,
                 events,
                 stop,
+                inbox: Inbox::default(),
             },
             sender,
         )
     }
 
-    pub fn start(secret: [u8; 32], name: String, peers: Vec<Peer>, snapshot: Arc<[u8]>) -> Self {
+    pub(super) fn take_images(&self) -> Images {
+        self.inbox.take()
+    }
+
+    pub fn start(
+        secret: [u8; 32],
+        name: String,
+        peers: Vec<Peer>,
+        snapshot: Arc<[u8]>,
+        local: Arc<Images>,
+    ) -> Self {
         let (commands, rx) = channel::unbounded_channel();
         let (events_tx, events) = mpsc::channel();
         let (stop, stop_rx) = watch::channel(false);
+        let inbox = Inbox::default();
+        let attachments = AttachmentSync {
+            local,
+            incoming: inbox.clone(),
+        };
         std::thread::spawn(move || {
             let result = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -168,7 +191,7 @@ impl Worker {
                         secret,
                         name,
                         peers,
-                        snapshot,
+                        (snapshot, attachments),
                         rx,
                         stop_rx,
                         events_tx.clone(),
@@ -187,6 +210,7 @@ impl Worker {
             commands,
             events,
             stop,
+            inbox,
         }
     }
 }
@@ -196,6 +220,8 @@ struct Hello {
     name: String,
     addr: EndpointAddr,
     token: Option<String>,
+    #[serde(default)]
+    attachments: bool,
 }
 fn hello(endpoint: &Endpoint, shared: &Shared, token: Option<String>) -> Hello {
     Hello {
@@ -203,6 +229,7 @@ fn hello(endpoint: &Endpoint, shared: &Shared, token: Option<String>) -> Hello {
         name: shared.lock().unwrap().name.clone(),
         addr: endpoint.addr(),
         token,
+        attachments: true,
     }
 }
 fn check_hello(h: &Hello, conn: &Connection) -> io::Result<()> {
@@ -294,15 +321,14 @@ async fn exchange(
 fn finish(
     shared: &Shared,
     mut doc: AutoCommit,
-    peer: Peer,
     events: &mpsc::Sender<Event>,
-) -> io::Result<()> {
-    super::store::document_notes(&doc)?;
+) -> io::Result<BTreeMap<String, Note>> {
+    store::document_notes(&doc)?;
     let mut state = shared.lock().unwrap();
     let before = state.doc.get_heads();
     let mut candidate = state.doc.clone();
     candidate.merge(&mut doc).map_err(err)?;
-    super::store::document_notes(&candidate)?;
+    let notes = store::document_notes(&candidate)?;
     let bytes = candidate.save();
     if bytes.len() > MAX_BYTES {
         return Err(err("Sync history exceeds 32 MiB"));
@@ -312,8 +338,24 @@ fn finish(
     if changed {
         let _ = events.send(Event::Document(bytes));
     }
-    let _ = events.send(Event::Synced(peer.addr.id));
-    Ok(())
+    Ok(notes)
+}
+async fn transfer_images(
+    shared: &Shared,
+    notes: &BTreeMap<String, Note>,
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    initiator: bool,
+) -> io::Result<()> {
+    let (local, inbox) = {
+        let state = shared.lock().unwrap();
+        (
+            state.attachments.local.clone(),
+            state.attachments.incoming.clone(),
+        )
+    };
+    let referenced = crate::attachments::referenced(notes);
+    images::exchange(send, recv, &local, &referenced, &inbox, initiator).await
 }
 fn approved(shared: &Shared, remote: &Hello, events: &mpsc::Sender<Event>) -> io::Result<()> {
     grant(
@@ -365,15 +407,17 @@ pub async fn serve(
         write_hello(&mut send, &hello(endpoint, &shared, None)).await?;
         let doc = shared.lock().unwrap().doc.clone();
         let doc = exchange(doc, &mut send, &mut recv, false).await?;
-        finish(
-            &shared,
-            doc,
-            Peer {
-                addr: remote.addr,
-                name: remote.name,
-            },
-            &events,
-        )?;
+        let notes = finish(&shared, doc, &events)?;
+        if remote.attachments
+            && let Err(error) = transfer_images(&shared, &notes, &mut send, &mut recv, false).await
+        {
+            let _ = events.send(Event::Error(
+                Some(remote.addr.id),
+                format!("Image sync: {error}"),
+            ));
+            return Err(error);
+        }
+        let _ = events.send(Event::Synced(remote.addr.id));
         send.finish().map_err(err)?;
         let _ = send.stopped().await;
         Ok(())
@@ -398,15 +442,13 @@ pub async fn dial(
         approved(&shared, &remote, &events)?;
         let doc = shared.lock().unwrap().doc.clone();
         let doc = exchange(doc, &mut send, &mut recv, true).await?;
-        finish(
-            &shared,
-            doc,
-            Peer {
-                addr: remote.addr,
-                name: remote.name,
-            },
-            &events,
-        )?;
+        let notes = finish(&shared, doc, &events)?;
+        if remote.attachments {
+            transfer_images(&shared, &notes, &mut send, &mut recv, true)
+                .await
+                .map_err(|error| err(format!("Image sync: {error}")))?;
+        }
+        let _ = events.send(Event::Synced(remote.addr.id));
         send.finish().map_err(err)?;
         let _ = send.stopped().await;
         Ok(())
@@ -448,7 +490,7 @@ async fn run(
     secret: [u8; 32],
     name: String,
     peers: Vec<Peer>,
-    snapshot: Arc<[u8]>,
+    (snapshot, attachments): (Arc<[u8]>, AttachmentSync),
     mut commands: channel::UnboundedReceiver<Command>,
     mut stop: watch::Receiver<bool>,
     events: mpsc::Sender<Event>,
@@ -466,6 +508,7 @@ async fn run(
             invite: None,
         },
         name,
+        attachments,
     }));
     let _ = events.send(Event::Ready);
     let slots = Arc::new(Semaphore::new(8));
@@ -501,6 +544,7 @@ async fn run(
                     let result = AutoCommit::load(&bytes).map_err(err).and_then(|mut doc| state.lock().unwrap().doc.merge(&mut doc).map(|_| ()).map_err(err));
                     if let Err(e) = result { let _ = events.send(Event::Error(None, e.to_string())); }
                 },
+                Some(Command::Images(images)) => state.lock().unwrap().attachments.local = images,
                 Some(Command::Invite) => {
                     let token = SecretKey::generate().public().to_string();
                     state.lock().unwrap().auth.invite = Some(Invitation { token: token.clone(), expires: Instant::now() + Duration::from_secs(600) });

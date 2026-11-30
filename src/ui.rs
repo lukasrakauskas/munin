@@ -373,6 +373,7 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
                     .wrap_anywhere()
                     .decorations(super::markdown::source_spans(&s.edit.text, k))
                     .on_edit(|s: &mut State| &mut s.edit)
+                    .on_input_paste(crate::attachments::paste)
                     .on_input_key(|s: &mut State, ev, tx| {
                         if ev.key == rune::Key::Escape && s.dialog.is_none() {
                             super::live::blur(s);
@@ -717,5 +718,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(sidebar(s, &k, controls_height));
     }
     let base = super::context::menu(s, &k, body.on_key(key).child(pane));
-    super::launcher::mount(s, &k, base)
+    super::launcher::mount(s, &k, base).on_paste_content(|s, content, tx| {
+        crate::attachments::paste(s, content, tx);
+    })
 }

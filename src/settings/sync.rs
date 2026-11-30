@@ -394,6 +394,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             s.sync.file_error.as_ref().or(s.sync.error.as_ref()),
         ),
         ("sync-peer-config-error", s.sync.peer_config_error.as_ref()),
+        ("sync-attachment-error", s.sync.attachment_error.as_ref()),
     ] {
         let Some(error) = error else { continue };
         panel = panel.child(

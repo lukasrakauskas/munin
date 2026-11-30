@@ -4,6 +4,7 @@ mod authorization_tests;
 mod discovery;
 #[cfg(test)]
 mod discovery_tests;
+mod images;
 mod network;
 #[cfg(test)]
 mod network_tests;
@@ -66,6 +67,7 @@ pub struct Sync {
     pub error: Option<String>,
     pub file_error: Option<String>,
     pub peer_config_error: Option<String>,
+    pub attachment_error: Option<String>,
     pub invitation: Option<(String, Instant)>,
     pub pairing: bool,
     pub requests: BTreeMap<String, Request>,
@@ -177,6 +179,7 @@ impl Sync {
                 config.name.clone(),
                 config.peers.clone(),
                 self.sent.clone(),
+                view.images.clone(),
             ));
         }
     }
@@ -235,6 +238,7 @@ impl Sync {
         }
         self.error = None;
         self.file_error = None;
+        self.attachment_error = None;
         Ok(())
     }
     pub fn rename_device(&mut self) -> io::Result<()> {
@@ -489,11 +493,24 @@ impl Sync {
             explicit,
             edit,
             remote: std::mem::take(&mut self.pending),
+            images: self
+                .worker
+                .as_ref()
+                .map_or_else(Default::default, Worker::take_images),
         })
     }
 
     fn apply(&mut self, s: &mut State, completed: Completed) -> io::Result<()> {
-        let Completed { view, edit, result } = completed;
+        let Completed {
+            view,
+            edit,
+            result,
+            attachment_error,
+        } = completed;
+        if self.attachment_error != attachment_error {
+            self.attachment_error = attachment_error;
+            self.revision = self.revision.wrapping_add(1);
+        }
         let applied = edit.as_ref().is_some_and(|edit| {
             edit.base.as_ref().and_then(|base| base.applied.as_deref()) == Some(&edit.text)
         });
@@ -513,7 +530,11 @@ impl Sync {
         let changed = self
             .view
             .as_ref()
-            .is_none_or(|previous| !Arc::ptr_eq(previous, &view));
+            .is_none_or(|previous| !Arc::ptr_eq(&previous.snapshot, &view.snapshot));
+        let images_changed = self
+            .view
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(&previous.images, &view.images));
         let files_changed = self
             .view
             .as_ref()
@@ -537,6 +558,15 @@ impl Sync {
                     .map_err(|_| err("Sync worker stopped; pause and re-enable to retry"))?;
             }
             self.sent = view.snapshot.clone();
+        }
+        if images_changed {
+            if let Some(worker) = &self.worker {
+                worker
+                    .commands
+                    .send(Command::Images(view.images.clone()))
+                    .map_err(|_| err("Sync worker stopped; pause and re-enable to retry"))?;
+            }
+            self.revision = self.revision.wrapping_add(1);
         }
         if files_changed {
             self.revision = self.revision.wrapping_add(1);

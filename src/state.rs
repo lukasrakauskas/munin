@@ -43,6 +43,7 @@ pub struct State {
     pub settings: bool,
     pub settings_tab: crate::settings::Tab,
     pub sync: crate::sync::Sync,
+    pub attachment_preview: crate::attachments::Preview,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -180,6 +181,7 @@ impl State {
             settings: false,
             settings_tab: crate::settings::Tab::default(),
             sync,
+            attachment_preview: crate::attachments::Preview::default(),
         };
         let _ = s.refresh();
         if let Some(file) = file {
@@ -381,7 +383,9 @@ impl State {
                 std::fs::read_dir(root.join(rel))?.collect::<io::Result<_>>()?;
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
-                if e.file_name() == crate::sync::store::META {
+                if e.file_name() == crate::sync::store::META
+                    || e.file_name() == crate::attachments::DIR
+                {
                     continue;
                 }
                 let ty = e.file_type()?;

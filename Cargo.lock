@@ -2791,6 +2791,7 @@ dependencies = [
  "directories",
  "fs2",
  "futures-util",
+ "image",
  "iroh",
  "iroh-mdns-address-lookup",
  "notify",
