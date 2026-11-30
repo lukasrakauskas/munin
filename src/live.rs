@@ -98,7 +98,9 @@ pub fn focus(s: &mut State) {
     if s.current.is_none() {
         return;
     }
-    if s.live.range.is_some() {
+    if s.live.full {
+        s.edit.focused = true;
+    } else if s.live.range.is_some() {
         s.live.edit.focused = true;
         s.edit.focused = false;
     } else {

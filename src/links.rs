@@ -231,6 +231,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launcher_wraps_a_full_source_selection_and_undo_restores_it() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a.md"), "Text to link.").unwrap();
+        std::fs::write(root.path().join("b.md"), "# Target").unwrap();
+        let state = State::restore(Some(root.path().into()), Some("a.md".into()));
+        let mut runtime = rune::Runtime::new(
+            state,
+            crate::view,
+            (1000.0, 700.0),
+            rune::Env::new(false, 1.0),
+        );
+        runtime.update(|s, tx| {
+            live::whole(s, false);
+            s.edit.set_selection(0, 4);
+            crate::launcher::open(s, crate::launcher::Scope::Actions);
+            s.launcher.query = rune::TextEdit::new("Insert link to note");
+            crate::launcher::choose(s, 0, tx);
+            assert!(s.live.full);
+            assert_eq!(s.edit.range(), (0, 4));
+            s.launcher.query = rune::TextEdit::new("b.md");
+            crate::launcher::choose(s, 0, tx);
+            assert_eq!(s.edit.text, "[Text](b.md) to link.");
+            live::history(s, false, tx);
+            assert_eq!(s.edit.text, "Text to link.");
+        });
+    }
+
+    #[test]
     fn links_round_trip_relative_encoded_paths_and_reject_escape() {
         let source = Path::new("notes/sub/Index.md");
         let target = Path::new("other/Žąsis (test)#.md");
