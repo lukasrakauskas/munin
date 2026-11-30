@@ -122,6 +122,7 @@ pub fn toggle(s: &mut State) {
     }
 }
 pub fn changed(s: &mut State, tx: &mut Tx) {
+    s.checkpoint();
     s.changed_at = Some(Instant::now());
     tx.wake_after(Duration::from_millis(700));
 }
