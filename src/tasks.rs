@@ -84,8 +84,7 @@ mod tests {
         let checkbox = rt
             .elements()
             .into_iter()
-            .filter(|element| element.role == "checkbox")
-            .last()
+            .rfind(|element| element.role == "checkbox")
             .unwrap();
         let [x, y, w, h] = checkbox.rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
