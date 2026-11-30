@@ -1,0 +1,100 @@
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+
+concurrency:
+  group: desktop-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux x86-64
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev libudev-dev mesa-vulkan-drivers
+          sudo apt-get install -y libxkbcommon-x11-0 xvfb xauth x11-utils
+      - name: Set package name
+        run: |
+          version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "PACKAGE=munin-v$version-linux-x86_64" >> "$GITHUB_ENV"
+      - run: cargo build --locked --release
+      - name: Package desktop build
+        run: |
+          mkdir "$PACKAGE"
+          install -m755 target/release/munin "$PACKAGE/munin"
+          tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          sha256sum "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
+      - name: Smoke-test packaged launch
+        run: |
+          scratch=$(mktemp -d)
+          sha256sum --check "$PACKAGE.tar.gz.sha256"
+          tar -xzf "$PACKAGE.tar.gz" -C "$scratch"
+          XDG_CONFIG_HOME="$scratch/config" \
+            "$scratch/$PACKAGE/munin" --snap "$scratch/launch.png" --size 900x600
+          test -s "$scratch/launch.png"
+      - name: Smoke-test packaged native X11 window
+        run: |
+          scratch=$(mktemp -d)
+          tar -xzf "$PACKAGE.tar.gz" -C "$scratch"
+          export XDG_CONFIG_HOME="$scratch/config"
+          xvfb-run -a bash -eu -o pipefail -c '
+            "$1" >"$2" 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true" EXIT
+            for attempt in {1..40}; do
+              if xwininfo -root -tree | grep -F \"Munin\" >/dev/null; then
+                exit 0
+              fi
+              if ! kill -0 "$app" 2>/dev/null; then
+                break
+              fi
+              sleep 0.25
+            done
+            cat "$2"
+            exit 1
+          ' bash "$scratch/$PACKAGE/munin" "$scratch/launch.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: munin-*.tar.gz*
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+      - name: Stage release for native verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$GITHUB_REF_NAME" --clobber munin-*.tar.gz*
+            else
+              echo "Release $GITHUB_REF_NAME has already been published."
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes munin-*.tar.gz*
+          fi
