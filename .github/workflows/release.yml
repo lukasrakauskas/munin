@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+
+concurrency:
+  group: desktop-package-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   linux:
@@ -18,25 +25,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev libudev-dev mesa-vulkan-drivers
-      - name: Check version
+      - name: Set package name
         run: |
           version=$(cargo pkgid --locked | sed 's/.*[#@]//')
-          test "$GITHUB_REF_NAME" = "v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "PACKAGE=munin-v$version-linux-x86_64" >> "$GITHUB_ENV"
       - run: cargo build --locked --release
       - name: Package desktop build
         run: |
-          package="munin-${GITHUB_REF_NAME}-linux-x86_64"
-          mkdir "$package"
-          install -m755 target/release/munin "$package/munin"
-          tar -czf "$package.tar.gz" "$package"
-          sha256sum "$package.tar.gz" > "$package.tar.gz.sha256"
+          mkdir "$PACKAGE"
+          install -m755 target/release/munin "$PACKAGE/munin"
+          tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          sha256sum "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
       - name: Smoke-test packaged launch
         run: |
           scratch=$(mktemp -d)
-          package="munin-${GITHUB_REF_NAME}-linux-x86_64"
-          tar -xzf "$package.tar.gz" -C "$scratch"
+          sha256sum --check "$PACKAGE.tar.gz.sha256"
+          tar -xzf "$PACKAGE.tar.gz" -C "$scratch"
           XDG_CONFIG_HOME="$scratch/config" \
-            "$scratch/$package/munin" --snap "$scratch/launch.png" --size 900x600
+            "$scratch/$PACKAGE/munin" --snap "$scratch/launch.png" --size 900x600
           test -s "$scratch/launch.png"
       - uses: actions/upload-artifact@v4
         with:
@@ -44,6 +53,7 @@ jobs:
           path: munin-*.tar.gz*
 
   release:
+    if: github.ref_type == 'tag'
     needs: linux
     runs-on: ubuntu-24.04
     permissions:
@@ -57,8 +67,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" munin-*.tar.gz*
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$GITHUB_REF_NAME" --clobber munin-*.tar.gz*
+            else
+              echo "Release $GITHUB_REF_NAME has already been published."
+            fi
           else
             gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes munin-*.tar.gz*
           fi
