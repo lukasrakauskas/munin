@@ -1,7 +1,8 @@
-//! A RuneKit modal launcher: cached files, shared actions and current-note search.
+//! A RuneKit modal launcher for files, actions and content search.
 use crate::{
     commands::{self, Action},
     live,
+    search::{self, Hit, Search},
     state::State,
 };
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text};
@@ -15,6 +16,7 @@ pub enum Scope {
     Files,
     Actions,
     Find,
+    Workspace,
 }
 #[derive(Default)]
 pub struct Launcher {
@@ -22,13 +24,15 @@ pub struct Launcher {
     pub scope: Scope,
     pub query: TextEdit,
     pub active: usize,
-    pub files: Vec<PathBuf>,
+    files: Option<Vec<PathBuf>>,
+    pub search: Search,
 }
 #[derive(Clone)]
 pub enum Target {
     File(PathBuf),
     Action(Action),
     Match(Range<usize>),
+    WorkspaceMatch(Hit),
 }
 #[derive(Clone)]
 pub struct ResultRow {
@@ -48,7 +52,7 @@ pub fn open(s: &mut State, scope: Scope) {
     s.input.focused = false;
     s.sync.name_input.focused = false;
     s.sync.pair_input.focused = false;
-    let files = s.find_notes("");
+    let files = matches!(scope, Scope::All | Scope::Files).then(|| s.find_notes(""));
     let mut query = TextEdit::new("");
     query.focused = true;
     s.launcher = Launcher {
@@ -57,12 +61,14 @@ pub fn open(s: &mut State, scope: Scope) {
         query,
         active: 0,
         files,
+        search: Search::default(),
     };
 }
 pub fn close(s: &mut State) {
     s.launcher.open = false;
     s.launcher.query.focused = false;
     s.launcher.query.cancel_composition();
+    s.launcher.search = Search::default();
     if !s.settings {
         live::focus(s);
     }
@@ -93,32 +99,25 @@ fn fuzzy(query: &str, value: &str) -> Option<i32> {
     }
     (index == needle.len()).then_some(score)
 }
-fn matches(source: &str, query: &str) -> Vec<Range<usize>> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    // Lowercase expansion can change UTF-8 lengths (e.g. İ); retain original byte boundaries.
-    let mut folded = String::new();
-    let mut positions = Vec::new();
-    for (start, c) in source.char_indices() {
-        for lower in c.to_lowercase() {
-            let before = folded.len();
-            folded.push(lower);
-            positions.extend(std::iter::repeat_n(
-                (start, start + c.len_utf8()),
-                folded.len() - before,
-            ));
-        }
-    }
-    let query = query.to_lowercase();
-    folded
-        .match_indices(&query)
-        .take(200)
-        .map(|(i, _)| positions[i].0..positions[i + query.len() - 1].1)
-        .collect()
-}
 pub fn results(s: &State) -> Vec<ResultRow> {
     let raw = s.launcher.query.text.trim();
+    if s.launcher.scope == Scope::Workspace {
+        return s
+            .launcher
+            .search
+            .results
+            .hits
+            .iter()
+            .map(|hit| ResultRow {
+                title: crate::state::path_id(&hit.path),
+                detail: hit.snippet.clone(),
+                hint: "↵".into(),
+                target: Target::WorkspaceMatch(hit.clone()),
+                enabled: true,
+                score: 0,
+            })
+            .collect();
+    }
     let (scope, query) = if s.launcher.scope != Scope::Find {
         if let Some(q) = raw.strip_prefix('>') {
             (Scope::Actions, q.trim())
@@ -131,7 +130,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
         (Scope::Find, raw)
     };
     if scope == Scope::Find {
-        return matches(&s.edit.text, query)
+        return search::insensitive_matches(&s.edit.text, query, search::RESULT_LIMIT)
             .into_iter()
             .map(|range| {
                 let line = 1 + s.edit.text[..range.start]
@@ -155,7 +154,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
     }
     let mut out = Vec::new();
     if scope != Scope::Actions {
-        let mut files = s.launcher.files.clone();
+        let mut files = s.launcher.files.as_deref().unwrap_or_default().to_vec();
         files.sort_by_key(|p| {
             (
                 s.recents.iter().position(|r| r == p).unwrap_or(usize::MAX),
@@ -205,14 +204,17 @@ pub fn results(s: &State) -> Vec<ResultRow> {
     if !query.is_empty() {
         out.sort_by_key(|r| std::cmp::Reverse(r.score));
     }
-    out.truncate(200);
+    out.truncate(search::RESULT_LIMIT);
     out
 }
 pub fn choose(s: &mut State, index: usize, tx: &mut Tx) {
     let Some(row) = results(s).get(index).filter(|r| r.enabled).cloned() else {
         return;
     };
-    match row.target {
+    choose_target(s, row.target, tx);
+}
+fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
+    match target {
         Target::File(path) => {
             if s.current.as_ref() == Some(&path) {
                 close(s);
@@ -233,14 +235,47 @@ pub fn choose(s: &mut State, index: usize, tx: &mut Tx) {
             close(s);
             commands::dispatch(s, action, tx);
         }
-        Target::Match(range) => {
-            close(s);
-            s.edit.set_selection(range.start, range.end);
-            live::restore_selection(s);
-            tx.scroll_into_view("input");
-            tx.focus("input", false);
+        Target::Match(range) => jump(s, range, tx),
+        Target::WorkspaceMatch(hit) => {
+            if let Err(error) = open_hit(s, &hit) {
+                s.error = Some(error.to_string());
+                return;
+            }
+            if s.settings {
+                crate::settings::close(s);
+            }
+            crate::report(s, Ok(()));
+            jump(s, hit.range, tx);
         }
     }
+}
+
+fn open_hit(s: &mut State, hit: &Hit) -> std::io::Result<()> {
+    if s.current.as_ref() != Some(&hit.path) {
+        s.open_file(&hit.path)?;
+    } else if s.edit.text == s.saved {
+        let root = s
+            .workspace
+            .as_deref()
+            .ok_or_else(|| std::io::Error::other("No workspace"))?;
+        if crate::fs::read_markdown(root, &hit.path)? != s.edit.text {
+            s.open_file(&hit.path)?;
+        }
+    }
+    if blake3::hash(s.edit.text.as_bytes()) != hit.fingerprint {
+        return Err(std::io::Error::other(
+            "This note changed after the search. Wait for the results to refresh.",
+        ));
+    }
+    Ok(())
+}
+
+fn jump(s: &mut State, range: Range<usize>, tx: &mut Tx) {
+    close(s);
+    s.edit.set_selection(range.start, range.end);
+    live::restore_selection(s);
+    tx.scroll_into_view("input");
+    tx.focus("input", false);
 }
 fn field_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.launcher.query.is_composing() {
@@ -283,6 +318,14 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
     }
     let rows = results(s);
     let active = s.launcher.active.min(rows.len().saturating_sub(1));
+    let (title, placeholder) = match s.launcher.scope {
+        Scope::Find => ("Find in note", "Find in this note…"),
+        Scope::Workspace => ("Search workspace", "Search text across notes…"),
+        _ => (
+            "Jump to anything",
+            "Search notes or actions…  > commands  / files",
+        ),
+    };
     let mut body = col()
         .w_full()
         .h((s.viewport.1 - 112.0).clamp(80.0, 400.0))
@@ -293,16 +336,15 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 .plain()
                 .height(44.0)
                 .leading_icon(&glyphs::SEARCH)
-                .label("Search files and actions")
-                .placeholder(if s.launcher.scope == Scope::Find {
-                    "Find in this note…"
-                } else {
-                    "Search notes or actions…  > commands  / files"
-                })
+                .label(title)
+                .placeholder(placeholder)
                 .active_descendant((!rows.is_empty()).then(|| format!("palette-option-{active}")))
                 .on_edit(|s: &mut State| &mut s.launcher.query)
                 .on_change(|s: &mut State, tx| {
                     s.launcher.active = 0;
+                    if s.launcher.scope == Scope::Workspace {
+                        s.launcher.search.schedule(s.launcher.query.text.trim(), tx);
+                    }
                     tx.scroll_to_y("palette-results", 0.0);
                 })
                 .on_key(field_key)
@@ -316,6 +358,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
             (Scope::All, "All"),
             (Scope::Files, "Files"),
             (Scope::Actions, "Actions"),
+            (Scope::Workspace, "Content"),
         ] {
             tabs = tabs.child(
                 Button::new(label)
@@ -324,10 +367,21 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                     } else {
                         ButtonVariant::GhostMuted
                     })
-                    .on_press(move |s: &mut State| {
+                    .disabled(scope == Scope::Workspace && s.workspace.is_none())
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if s.launcher.scope == scope {
+                            return;
+                        }
                         s.launcher.scope = scope;
                         s.launcher.active = 0;
                         s.launcher.query.focused = true;
+                        s.launcher.search = Search::default();
+                        if scope == Scope::Workspace {
+                            s.launcher.search.schedule(s.launcher.query.text.trim(), tx);
+                        } else if s.launcher.files.is_none() {
+                            s.launcher.files = Some(s.find_notes(""));
+                        }
+                        tx.scroll_to_y("palette-results", 0.0);
                     })
                     .build(k)
                     .key(format!("palette-scope-{label}")),
@@ -338,7 +392,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
     let mut list = col()
         .key("palette-results")
         .role("listbox")
-        .label("Files and actions")
+        .label("Search results")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -349,15 +403,19 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
         .gap(2.0);
     if rows.is_empty() {
         list = list.child(
-            text(
-                if s.launcher.scope == Scope::Find && s.launcher.query.text.is_empty() {
+            text(match s.launcher.scope {
+                Scope::Find if s.launcher.query.text.trim().is_empty() => {
                     "Type to find text in this note"
-                } else if s.launcher.scope == Scope::Find {
-                    "No matches in this note"
-                } else {
-                    "No matching files or actions"
-                },
-            )
+                }
+                Scope::Find => "No matches in this note",
+                Scope::Workspace if s.launcher.query.text.trim().is_empty() => {
+                    "Type to search the workspace"
+                }
+                Scope::Workspace if s.launcher.search.loading => "Searching…",
+                Scope::Workspace if s.launcher.search.error.is_some() => "Search unavailable",
+                Scope::Workspace => "No matches in the workspace",
+                _ => "No matching files or actions",
+            })
             .w_full()
             .wrap()
             .padding(16.0)
@@ -366,15 +424,20 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
         );
     }
     for (index, result) in rows.into_iter().enumerate() {
-        let glyph = if matches!(result.target, Target::File(_)) {
+        let glyph = if matches!(result.target, Target::File(_) | Target::WorkspaceMatch(_)) {
             &glyphs::FILE_TEXT
         } else {
             &glyphs::ARROW_RIGHT
         };
+        let label = if matches!(result.target, Target::WorkspaceMatch(_)) {
+            format!("{} — {}", result.title, result.detail)
+        } else {
+            result.title.clone()
+        };
         let mut item = row()
             .key(format!("palette-option-{index}"))
             .role("option")
-            .label(result.title.clone())
+            .label(label)
             .focus_selected(index == active)
             .w_full()
             .min_w(0.0)
@@ -417,7 +480,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
             .child(text(result.hint).font(k.ty.small).color(k.c.text_muted));
         if result.enabled {
             item = item
-                .on_press_tx(move |s: &mut State, tx| choose(s, index, tx))
+                .on_press_tx(move |s: &mut State, tx| choose_target(s, result.target.clone(), tx))
                 .role("option");
         } else {
             item = item.disabled(true).layer_opacity(0.45);
@@ -425,6 +488,36 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
         list = list.child(item);
     }
     body = body.child(list);
+    if s.launcher.scope == Scope::Workspace {
+        let mut notes = Vec::new();
+        let search = &s.launcher.search;
+        if search.results.truncated {
+            notes.push(format!(
+                "Showing the first {} matches",
+                search::RESULT_LIMIT
+            ));
+        }
+        if search.results.skipped > 0 {
+            notes.push(format!(
+                "Notes that could not be read: {}",
+                search.results.skipped
+            ));
+        }
+        if let Some(error) = &search.error {
+            notes.push(error.clone());
+        }
+        if !notes.is_empty() {
+            body = body.child(
+                text(notes.join(" · "))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap_anywhere()
+                    .max_h(48.0)
+                    .px(16.0),
+            );
+        }
+    }
     if let Some(error) = &s.error {
         body = body.child(
             text(error.clone())
@@ -450,20 +543,13 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
             .child(el().grow(1.0))
             .child(text("esc to close").font(k.ty.small).color(k.c.text_muted)),
     );
-    Dialog::new(
-        "command-palette",
-        if s.launcher.scope == Scope::Find {
-            "Find in note"
-        } else {
-            "Jump to anything"
-        },
-    )
-    .open(true)
-    .width(640.0)
-    .fit()
-    .on_close(close)
-    .child(body)
-    .build(k, &mut overlays);
+    Dialog::new("command-palette", title)
+        .open(true)
+        .width(640.0)
+        .fit()
+        .on_close(close)
+        .child(body)
+        .build(k, &mut overlays);
     rune_kit::root(base, overlays)
 }
 
@@ -474,7 +560,10 @@ mod tests {
     fn fuzzy_subsequence_and_unicode_search_ranges() {
         assert!(fuzzy("prjr", "Project Journal.md").is_some());
         assert!(fuzzy("xyz", "Project Journal.md").is_none());
-        assert_eq!(matches("Žąsis ŽĄSIS", "žąsis"), vec![0..7, 8..15]);
-        assert_eq!(matches("İdea", "i"), vec![0..2]);
+        assert_eq!(
+            search::insensitive_matches("Žąsis ŽĄSIS", "žąsis", 20),
+            vec![0..7, 8..15]
+        );
+        assert_eq!(search::insensitive_matches("İdea", "i", 20), vec![0..2]);
     }
 }

@@ -28,6 +28,8 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 
 **Ctrl/Cmd+O** is a file-only quick switcher with recent notes first. **Ctrl/Cmd+P** opens actions. **Ctrl/Cmd+F** searches the current unsaved note and jumps to the selected match. The palette includes formatting, headings, links, task checkboxes, note/folder creation, rename/delete, workspace selection, appearance, refresh and undo/redo. Actions unavailable in the current workspace are disabled.
 
+**Ctrl/Cmd+Shift+F** or the launcher's **Content** tab searches text across workspace notes, including unsaved edits to the current note. Each result shows the note's path and matching context. Press Enter or click a result to jump to the match. Search runs locally and refreshes while open so external edits, renames and deletions appear.
+
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
 ## Shortcuts
@@ -40,6 +42,7 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 | Ctrl/Cmd+P | Command palette |
 | Ctrl/Cmd+O | Quick switcher |
 | Ctrl/Cmd+F | Find in note |
+| Ctrl/Cmd+Shift+F | Search workspace |
 | Ctrl/Cmd+, | Settings and device sync |
 | Ctrl/Cmd+N | New note |
 | Ctrl/Cmd+S | Save |
