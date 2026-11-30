@@ -25,6 +25,9 @@ pub enum Action {
     Link,
     ExternalLink,
     Backlinks,
+    Back,
+    Forward,
+    Outline,
     Checkbox,
     Heading1,
     Heading2,
@@ -51,6 +54,8 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
+            Action::Back => s.navigation.can_go(false),
+            Action::Forward => s.navigation.can_go(true),
             Action::NewNote | Action::NewFolder | Action::Refresh => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
@@ -125,6 +130,24 @@ pub fn registry() -> Vec<Command> {
             None,
             "notes linking here references",
         ),
+        (
+            Back,
+            "Back",
+            Some(crate::navigation::BACK),
+            "previous note reading history",
+        ),
+        (
+            Forward,
+            "Forward",
+            Some(crate::navigation::FORWARD),
+            "next note reading history",
+        ),
+        (
+            Outline,
+            "Note outline",
+            None,
+            "headings sections table of contents",
+        ),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
         (Heading2, "Heading 2", None, "format section"),
@@ -152,6 +175,12 @@ pub fn registry() -> Vec<Command> {
     .collect()
 }
 pub fn hint(shortcut: &str) -> String {
+    if matches!(
+        shortcut,
+        crate::navigation::BACK | crate::navigation::FORWARD
+    ) {
+        return Chord::parse(shortcut).map_or_else(|_| shortcut.into(), |chord| chord.label());
+    }
     if cfg!(target_os = "macos") {
         shortcut
             .replace("mod+", "⌘")
@@ -294,6 +323,9 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             launcher::open(s, Scope::Link);
         }
         Backlinks => launcher::open(s, Scope::Backlinks),
+        Back => crate::navigation::step(s, false, tx),
+        Forward => crate::navigation::step(s, true, tx),
+        Outline => launcher::open(s, Scope::Outline),
         ExternalLink => mutate(s, tx, |d| {
             let (a, b) = d.range();
             let label = if a == b {

@@ -17,6 +17,7 @@ pub enum Scope {
     Find,
     Link,
     Backlinks,
+    Outline,
 }
 #[derive(Default)]
 pub struct Launcher {
@@ -32,6 +33,7 @@ pub enum Target {
     Action(Action),
     Match(Range<usize>),
     Link(PathBuf),
+    Heading(usize),
 }
 #[derive(Clone)]
 pub struct ResultRow {
@@ -160,6 +162,27 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             })
             .collect();
     }
+    if scope == Scope::Outline {
+        return crate::links::headings(&s.edit.text)
+            .into_iter()
+            .filter_map(|heading| {
+                let score = fuzzy(query, &heading.title)?;
+                let level = heading.level as usize;
+                Some(ResultRow {
+                    title: if heading.title.is_empty() {
+                        "(Untitled heading)".into()
+                    } else {
+                        heading.title
+                    },
+                    detail: format!("Heading {level}"),
+                    hint: format!("H{level}"),
+                    target: Target::Heading(heading.start),
+                    enabled: true,
+                    score,
+                })
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     if scope != Scope::Actions {
         let mut files = s.launcher.files.clone();
@@ -245,6 +268,13 @@ pub fn choose(s: &mut State, index: usize, tx: &mut Tx) {
             tx.scroll_to_y("editor-scroll", 0.0);
             tx.focus("input", false);
         }
+        Target::Heading(at) => {
+            if let Some(note) = s.current.clone() {
+                s.navigation.record(note, s.edit.focus);
+            }
+            close(s);
+            crate::links::reveal(s, at, tx);
+        }
         Target::Link(path) => {
             let Some(source) = s.current.clone() else {
                 return;
@@ -321,6 +351,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                     Scope::Find => "Find in this note…",
                     Scope::Link => "Search notes to link…",
                     Scope::Backlinks => "Filter linking notes…",
+                    Scope::Outline => "Filter headings…",
                     _ => "Search notes or actions…  > commands  / files",
                 })
                 .active_descendant((!rows.is_empty()).then(|| format!("palette-option-{active}")))
@@ -380,6 +411,8 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                     "No matches in this note"
                 } else if s.launcher.scope == Scope::Backlinks {
                     "No matching backlinks"
+                } else if s.launcher.scope == Scope::Outline {
+                    "No matching headings"
                 } else {
                     "No matching files or actions"
                 },
@@ -482,6 +515,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
             Scope::Find => "Find in note",
             Scope::Link => "Insert link to note",
             Scope::Backlinks => "Backlinks",
+            Scope::Outline => "Note outline",
             _ => "Jump to anything",
         },
     )

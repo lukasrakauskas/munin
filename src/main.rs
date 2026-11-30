@@ -11,6 +11,7 @@ mod live;
 #[cfg(test)]
 mod live_tests;
 mod markdown;
+mod navigation;
 mod settings;
 mod state;
 mod sync;

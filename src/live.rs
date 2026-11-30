@@ -380,7 +380,7 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
         }
         content = content.child(unit);
     }
-    col()
+    let viewport = col()
         .key("editor-scroll")
         .w_full()
         .grow(1.0)
@@ -395,7 +395,8 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
         })
         .role("group")
         .label("Live Markdown document")
-        .child(content)
+        .child(content);
+    s.navigation.watch_scroll(viewport)
 }
 
 #[cfg(test)]

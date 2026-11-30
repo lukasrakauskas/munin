@@ -31,6 +31,7 @@ pub struct State {
     pub live: crate::live::LiveEditor,
     pub launcher: crate::launcher::Launcher,
     pub recents: Vec<PathBuf>,
+    pub navigation: crate::navigation::Navigation,
     pub viewport: (f32, f32),
     pub reading_width: f32,
     pub theme: u8,
@@ -168,6 +169,7 @@ impl State {
             live: crate::live::LiveEditor::default(),
             launcher: crate::launcher::Launcher::default(),
             recents: Vec::new(),
+            navigation: crate::navigation::Navigation::default(),
             viewport: (1000.0, 700.0),
             reading_width: 640.0,
             theme: 0,
@@ -310,6 +312,7 @@ impl State {
                 };
             }
         }
+        self.navigation.rename(entry, &relative);
         if let Some(suffix) = affected {
             self.current = Some(if suffix.as_os_str().is_empty() {
                 relative
@@ -351,6 +354,7 @@ impl State {
                 *recent = rel.clone();
             }
         }
+        self.navigation.rename(&current, &rel);
         self.current = Some(rel);
         self.refresh()
     }
@@ -458,6 +462,16 @@ impl State {
     pub fn open_file(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
         self.save()?;
         let path = path.as_ref();
+        let origin = self.current.clone().filter(|current| current != path);
+        let caret = self.edit.focus;
+        self.load_note(path)?;
+        if let Some(origin) = origin {
+            self.navigation.record(origin, caret);
+        }
+        self.navigation.reset_offset();
+        Ok(())
+    }
+    pub(crate) fn load_note(&mut self, path: &Path) -> io::Result<()> {
         if !path
             .components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))

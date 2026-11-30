@@ -1,6 +1,6 @@
 use crate::{live, state::State};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use rune::Tx;
 use std::{
     collections::HashSet,
@@ -84,6 +84,8 @@ pub fn resolve(source: &Path, url: &str) -> Option<(PathBuf, Option<String>)> {
 }
 
 pub struct Heading {
+    pub title: String,
+    pub level: HeadingLevel,
     pub id: String,
     pub start: usize,
 }
@@ -99,21 +101,21 @@ pub fn headings(source: &str) -> Vec<Heading> {
     .into_offset_iter()
     {
         match event {
-            Event::Start(Tag::Heading { id, .. }) => {
-                heading = Some((range.start, id, String::new()));
+            Event::Start(Tag::Heading { id, level, .. }) => {
+                heading = Some((level, range.start, id, String::new()));
             }
             Event::Text(text) | Event::Code(text) => {
-                if let Some((_, _, title)) = &mut heading {
+                if let Some((_, _, _, title)) = &mut heading {
                     title.push_str(&text);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if let Some((_, _, title)) = &mut heading {
+                if let Some((_, _, _, title)) = &mut heading {
                     title.push(' ');
                 }
             }
             Event::End(TagEnd::Heading(_)) => {
-                if let Some((start, explicit, title)) = heading.take() {
+                if let Some((level, start, explicit, title)) = heading.take() {
                     let base = explicit.map(|id| id.into_string()).unwrap_or_else(|| {
                         title
                             .to_lowercase()
@@ -132,7 +134,12 @@ pub fn headings(source: &str) -> Vec<Heading> {
                         id = format!("{base}-{suffix}");
                         suffix += 1;
                     }
-                    out.push(Heading { id, start });
+                    out.push(Heading {
+                        id,
+                        start,
+                        title,
+                        level,
+                    });
                 }
             }
             _ => {}
@@ -149,7 +156,7 @@ pub fn reveal(s: &mut State, at: usize, tx: &mut Tx) {
         .find(|range| range.contains(&at))
     {
         let key = format!("live-block-{}", range.start);
-        tx.scroll_into_view(key.clone());
+        tx.scroll_key_to(key.clone(), 16.0);
         tx.focus(key, false);
     } else {
         tx.scroll_to_y("editor-scroll", 0.0);
@@ -170,12 +177,13 @@ pub fn follow(s: &mut State, url: &str, tx: &mut Tx) {
             .ok_or_else(|| io::Error::other("No note is open"))?;
         let (path, fragment) = resolve(source, url)
             .ok_or_else(|| io::Error::other(format!("Unsupported note link: {url}")))?;
-        if &path != source {
+        let same_note = &path == source;
+        if !same_note {
             s.open_file(&path).map_err(|err| {
                 io::Error::other(format!("Could not open {}: {err}", path.display()))
             })?;
         }
-        if let Some(fragment) = fragment {
+        let at = if let Some(fragment) = fragment {
             let heading = headings(&s.edit.text)
                 .into_iter()
                 .find(|heading| heading.id == fragment)
@@ -185,10 +193,14 @@ pub fn follow(s: &mut State, url: &str, tx: &mut Tx) {
                         path.display()
                     ))
                 })?;
-            reveal(s, heading.start, tx);
+            heading.start
         } else {
-            reveal(s, 0, tx);
+            0
+        };
+        if same_note {
+            s.navigation.record(path, s.edit.focus);
         }
+        reveal(s, at, tx);
         Ok(())
     })();
     crate::report(s, result);
