@@ -200,6 +200,50 @@ fn failed_device_removal_stops_networking_instead_of_hiding_live_authorization()
 }
 
 #[test]
+fn peer_settings_failure_keeps_following_events_and_retries_persistence() {
+    use super::network::{Event, Peer, Worker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut sync = super::Sync::load(Some(dir.path()));
+    sync.set_enabled(true).unwrap();
+    let (worker, events) = Worker::for_events();
+    sync.worker = Some(worker);
+
+    let file = dir.path().join(".munin-sync/device.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let id = iroh::SecretKey::generate().public();
+    events
+        .send(Event::Peer(Peer {
+            addr: id.into(),
+            name: "Laptop".into(),
+        }))
+        .ok()
+        .unwrap();
+    events.send(Event::Document(vec![1, 2, 3])).ok().unwrap();
+    events.send(Event::Synced(id)).ok().unwrap();
+
+    assert!(sync.events().is_err());
+    assert!(sync.peer_config_error.is_some());
+    assert_eq!(sync.peers().len(), 1);
+    assert!(sync.pending.is_empty());
+    assert!(sync.last_success.is_none());
+
+    assert!(sync.events().unwrap());
+    assert_eq!(sync.pending, [vec![1, 2, 3]]);
+    assert!(sync.last_success.is_some());
+    assert!(sync.peer_config_error.is_some());
+
+    fs::remove_dir(&file).unwrap();
+    assert!(sync.events().unwrap());
+    assert!(sync.peer_config_error.is_none());
+    assert_eq!(sync.peers().len(), 1);
+    let persisted: super::Config = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(persisted.peers.len(), 1);
+    assert_eq!(persisted.peers[0].addr.id, id);
+}
+
+#[test]
 fn new_pairing_celebrates_only_after_first_successful_exchange() {
     let dir = tempfile::tempdir().unwrap();
     let mut sync = super::Sync::load(Some(dir.path()));

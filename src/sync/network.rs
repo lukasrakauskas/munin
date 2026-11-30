@@ -138,6 +138,21 @@ impl Drop for Worker {
     }
 }
 impl Worker {
+    #[cfg(test)]
+    pub(super) fn for_events() -> (Self, mpsc::Sender<Event>) {
+        let (commands, _) = channel::unbounded_channel();
+        let (sender, events) = mpsc::channel();
+        let (stop, _) = watch::channel(false);
+        (
+            Self {
+                commands,
+                events,
+                stop,
+            },
+            sender,
+        )
+    }
+
     pub fn start(secret: [u8; 32], name: String, peers: Vec<Peer>, snapshot: Vec<u8>) -> Self {
         let (commands, rx) = channel::unbounded_channel();
         let (events_tx, events) = mpsc::channel();

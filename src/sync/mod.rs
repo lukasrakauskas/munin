@@ -65,6 +65,7 @@ pub struct Sync {
     pub ready: bool,
     pub error: Option<String>,
     pub file_error: Option<String>,
+    pub peer_config_error: Option<String>,
     pub invitation: Option<(String, Instant)>,
     pub pairing: bool,
     pub requests: BTreeMap<String, Request>,
@@ -136,7 +137,7 @@ impl Sync {
             .as_ref()
             .map(|c| iroh::SecretKey::from_bytes(&c.secret).public().to_string())
     }
-    fn save_config(&self) -> io::Result<()> {
+    fn save_config(&mut self) -> io::Result<()> {
         let root = self
             .root
             .as_ref()
@@ -149,7 +150,16 @@ impl Sync {
                     .ok_or_else(|| err("Sync not initialized"))?,
             )
             .map_err(err)?,
-        )
+        )?;
+        self.peer_config_error = None;
+        Ok(())
+    }
+    fn save_peer_config(&mut self) -> io::Result<()> {
+        self.save_config().map_err(|e| {
+            let message = format!("Paired devices could not be saved; Munin will retry: {e}");
+            self.peer_config_error = Some(message.clone());
+            err(message)
+        })
     }
     fn start_worker(&mut self) {
         self.worker = None;
@@ -331,13 +341,15 @@ impl Sync {
         Ok(())
     }
     fn events(&mut self) -> io::Result<bool> {
-        let events: Vec<_> = self
-            .worker
-            .as_ref()
-            .map(|w| w.events.try_iter().take(64).collect())
-            .unwrap_or_default();
-        let mut changed = !events.is_empty();
-        for event in events {
+        let mut changed = false;
+        if self.peer_config_error.is_some() && self.save_peer_config().is_ok() {
+            changed = true;
+        }
+        for _ in 0..64 {
+            let Some(event) = self.worker.as_ref().and_then(|w| w.events.try_recv().ok()) else {
+                break;
+            };
+            changed = true;
             self.handle_event(event)?;
         }
         let count = self.requests.len();
@@ -416,7 +428,7 @@ impl Sync {
                     }
                 };
                 if changed {
-                    self.save_config()?;
+                    self.save_peer_config()?;
                 }
             }
             Event::Document(bytes) => self.pending.push(bytes),
@@ -588,6 +600,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     let before = (
         s.sync.revision,
         s.sync.file_error.clone(),
+        s.sync.peer_config_error.clone(),
         s.sync.last_success,
         s.sync.invitation.is_some(),
         s.sync.error.clone(),
@@ -607,6 +620,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
             != (
                 s.sync.revision,
                 s.sync.file_error.clone(),
+                s.sync.peer_config_error.clone(),
                 s.sync.last_success,
                 s.sync.invitation.is_some(),
                 s.sync.error.clone(),
