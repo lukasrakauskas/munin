@@ -10,6 +10,7 @@ mod live;
 #[cfg(test)]
 mod live_tests;
 mod markdown;
+mod replace;
 mod search;
 mod settings;
 mod state;
@@ -179,13 +180,14 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let sync_changed = sync::poll(s, tx);
     let search_changed = search::poll(s, clock, tx);
+    let replace_changed = replace::poll(s, tx);
     let Some(when) = s.changed_at else {
-        return sync_changed || search_changed;
+        return sync_changed || search_changed || replace_changed;
     };
     let delay = Duration::from_millis(700);
     if when.elapsed() < delay {
         tx.wake_after(delay - when.elapsed());
-        return sync_changed || search_changed;
+        return sync_changed || search_changed || replace_changed;
     }
     s.changed_at = None;
     let r = s.save();

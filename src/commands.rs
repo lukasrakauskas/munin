@@ -16,6 +16,7 @@ pub enum Action {
     Commands,
     Find,
     SearchWorkspace,
+    ReplaceWorkspace,
     Sidebar,
     Close,
     Rename,
@@ -50,9 +51,11 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
-            Action::NewNote | Action::NewFolder | Action::Refresh | Action::SearchWorkspace => {
-                s.workspace.is_some()
-            }
+            Action::NewNote
+            | Action::NewFolder
+            | Action::Refresh
+            | Action::SearchWorkspace
+            | Action::ReplaceWorkspace => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
     }
@@ -87,6 +90,12 @@ pub fn registry() -> Vec<Command> {
             "Search workspace",
             Some("mod+shift+f"),
             "find text across notes contents",
+        ),
+        (
+            ReplaceWorkspace,
+            "Find and replace in workspace",
+            None,
+            "bulk replace text links across notes",
         ),
         (
             Edit,
@@ -260,7 +269,15 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     if s.settings
         && !matches!(
             action,
-            Settings | Theme | Workspace | Files | Commands | Sidebar | Refresh | SearchWorkspace
+            Settings
+                | Theme
+                | Workspace
+                | Files
+                | Commands
+                | Sidebar
+                | Refresh
+                | SearchWorkspace
+                | ReplaceWorkspace
         )
     {
         crate::settings::close(s);
@@ -278,6 +295,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Commands => launcher::open(s, Scope::Actions),
         Find => launcher::open(s, Scope::Find),
         SearchWorkspace => launcher::open(s, Scope::Workspace),
+        ReplaceWorkspace => launcher::open(s, Scope::Replace),
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
         Rename => crate::start_dialog(s, "Rename note"),
