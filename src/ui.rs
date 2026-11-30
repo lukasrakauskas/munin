@@ -372,6 +372,7 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
                     .wrap_anywhere()
                     .decorations(super::markdown::source_spans(&s.edit.text, k))
                     .on_edit(|s: &mut State| &mut s.edit)
+                    .on_input_paste(crate::attachments::paste)
                     .on_input_key(|s: &mut State, ev, tx| {
                         if ev.key == rune::Key::Escape && s.dialog.is_none() {
                             super::live::blur(s);
@@ -399,9 +400,20 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
         )
 }
 
+fn visible_error(s: &State) -> Option<&String> {
+    s.error.as_ref().or_else(|| {
+        if s.edit.text != s.saved {
+            s.sync.file_error.as_ref()
+        } else {
+            None
+        }
+    })
+}
+
 fn status(s: &State, k: &Kit) -> El {
     let words = s.edit.text.split_whitespace().count();
-    let status = if s.error.is_some() {
+    let has_error = visible_error(s).is_some();
+    let status = if has_error {
         "Needs attention"
     } else if s.edit.text != s.saved {
         "Unsaved changes"
@@ -415,7 +427,7 @@ fn status(s: &State, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
-        .child(el().w(5.0).h(5.0).radius(3.0).fill(if s.error.is_some() {
+        .child(el().w(5.0).h(5.0).radius(3.0).fill(if has_error {
             k.c.danger.fg
         } else if s.edit.text != s.saved {
             k.c.text_accent
@@ -816,7 +828,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.recovery.conflict {
         pane = pane.child(conflict_banner(s, &k));
     }
-    if let Some(error) = s.error.as_ref().or(s.recovery.warning.as_ref()) {
+    if let Some(error) = visible_error(s).or(s.recovery.warning.as_ref()) {
         pane = pane.child(
             col()
                 .key("error-banner")
@@ -863,5 +875,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(sidebar(s, &k, controls_height));
     }
     let base = super::context::menu(s, &k, body.on_key(key).child(pane));
-    super::launcher::mount(s, &k, base)
+    super::launcher::mount(s, &k, base).on_paste_content(|s, content, tx| {
+        crate::attachments::paste(s, content, tx);
+    })
 }

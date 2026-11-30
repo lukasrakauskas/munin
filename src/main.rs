@@ -1,3 +1,4 @@
+mod attachments;
 mod commands;
 mod context;
 #[cfg(test)]
@@ -180,6 +181,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         false
     };
     let sync_changed = sync_changed || was_conflicted != s.recovery.conflict;
+    if s.sync.enabled() {
+        return sync_changed;
+    }
     let Some(when) = s.changed_at else {
         return sync_changed;
     };
@@ -200,6 +204,7 @@ fn main() {
     let spec = AppSpec {
         on_key: Some(key),
         poll: Some(poll),
+        setup: Some(|s, waker| s.attachment_preview.setup(waker)),
         ..AppSpec::new("Munin", (1000.0, 700.0), init, view)
     };
     App::new(spec)
