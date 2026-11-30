@@ -81,6 +81,20 @@ pub fn menu(s: &State, k: &Kit, body: El) -> El {
                     }
                 }),
             );
+        if !directory {
+            let pin_path = path.clone();
+            menu = menu.item(
+                MenuItem::new(if s.pins.contains(&path) {
+                    "Unpin note"
+                } else {
+                    "Pin note"
+                })
+                .on_select(move |s: &mut State| {
+                    s.context = None;
+                    crate::pins::toggle(s, &pin_path);
+                }),
+            );
+        }
         let rename = path.clone();
         let delete = path.clone();
         menu = menu

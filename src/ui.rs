@@ -45,6 +45,61 @@ fn label(n: &FileNode<()>) -> &str {
     &n.name
 }
 
+fn pinned(s: &State, k: &Kit) -> El {
+    let mut list = col().gap(2.0);
+    for (index, path) in s.pins.iter().enumerate() {
+        let open_path = path.clone();
+        let caption = super::state::path_id(path);
+        let unpin_path = path.clone();
+        list = list.child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    Button::new(caption.clone())
+                        .label_with(move |font, color| {
+                            text(caption).font(font).color(color).min_w(0.0).truncate()
+                        })
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(move |s: &mut State| {
+                            let result = s.open_file(&open_path);
+                            report(s, result);
+                        })
+                        .build(k)
+                        .key(format!("pinned-note-{index}"))
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    IconButton::new(&TRASH)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .help(format!("Unpin {}", path.display()))
+                        .on_press(move |s: &mut State| crate::pins::toggle(s, &unpin_path))
+                        .build(k)
+                        .key(format!("unpin-note-{index}")),
+                ),
+        );
+    }
+    col()
+        .px(12.0)
+        .mt(12.0)
+        .gap(4.0)
+        .child(
+            text("Pinned")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .ml(6.0),
+        )
+        .child(
+            col()
+                .max_h(144.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(list),
+        )
+}
+
 fn sidebar(s: &State, k: &Kit, controls_height: f32) -> El {
     let workspace = s
         .workspace
@@ -128,21 +183,22 @@ fn sidebar(s: &State, k: &Kit, controls_height: f32) -> El {
             .gap(7.0)
             .fade_long_labels(16.0);
         tree_style.row_height = 30.0;
+        side = side.child(
+            Button::new("Find a note…")
+                .icon(&glyphs::SEARCH)
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(|s: &mut State| super::launcher::open(s, super::launcher::Scope::Files))
+                .build(k)
+                .key("quick-open")
+                .mx(12.0)
+                .mt(12.0)
+                .w(224.0)
+                .help("Quick switcher · Ctrl/Cmd+O"),
+        );
+        if !s.pins.is_empty() {
+            side = side.child(pinned(s, k));
+        }
         side = side
-            .child(
-                Button::new("Find a note…")
-                    .icon(&glyphs::SEARCH)
-                    .variant(ButtonVariant::GhostMuted)
-                    .on_press(|s: &mut State| {
-                        super::launcher::open(s, super::launcher::Scope::Files)
-                    })
-                    .build(k)
-                    .key("quick-open")
-                    .mx(12.0)
-                    .mt(12.0)
-                    .w(224.0)
-                    .help("Quick switcher · Ctrl/Cmd+O"),
-            )
             .child(
                 row()
                     .px(18.0)

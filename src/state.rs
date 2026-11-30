@@ -31,6 +31,8 @@ pub struct State {
     pub live: crate::live::LiveEditor,
     pub launcher: crate::launcher::Launcher,
     pub recents: Vec<PathBuf>,
+    pub pins: Vec<PathBuf>,
+    pub(crate) pin_path: Option<PathBuf>,
     pub viewport: (f32, f32),
     pub reading_width: f32,
     pub theme: u8,
@@ -106,6 +108,13 @@ impl State {
         {
             return Err(io::Error::other("Recovery workspace unavailable"));
         }
+        self.pin_path = crate::pins::storage(&data.workspace);
+        self.pins = self
+            .pin_path
+            .as_deref()
+            .map(crate::pins::load)
+            .transpose()?
+            .unwrap_or_default();
         self.workspace = Some(data.workspace);
         self.current = Some(data.file);
         self.saved = data.saved;
@@ -157,17 +166,24 @@ impl State {
     pub fn restore(workspace: Option<PathBuf>, file: Option<PathBuf>) -> Self {
         let workspace = workspace.filter(|p| p.is_dir());
         let sync = crate::sync::Sync::load(workspace.as_deref());
+        let pin_path = workspace.as_deref().and_then(crate::pins::storage);
+        let pins = pin_path.as_deref().map(crate::pins::load).transpose();
         let mut s = Self {
             workspace,
             current: None,
             edit: TextEdit::new(""),
             saved: String::new(),
             files: TreeModel::new(),
-            error: None,
+            error: pins
+                .as_ref()
+                .err()
+                .map(|err| format!("Could not load pins: {err}")),
             sidebar: true,
             live: crate::live::LiveEditor::default(),
             launcher: crate::launcher::Launcher::default(),
             recents: Vec::new(),
+            pins: pins.ok().flatten().unwrap_or_default(),
+            pin_path,
             viewport: (1000.0, 700.0),
             reading_width: 640.0,
             theme: 0,
@@ -186,6 +202,41 @@ impl State {
             let _ = s.open_file(file);
         }
         s
+    }
+    pub fn toggle_pin(&mut self, path: &Path) -> io::Result<()> {
+        let mut pins = self.pins.clone();
+        if let Some(index) = pins.iter().position(|pin| pin == path) {
+            pins.remove(index);
+        } else {
+            if !self.checked_entry(path)?.is_file() {
+                return Err(io::Error::other("Only notes can be pinned"));
+            }
+            pins.push(path.to_path_buf());
+        }
+        if let Some(storage) = &self.pin_path {
+            crate::pins::save(storage, &pins)?;
+        }
+        self.pins = pins;
+        Ok(())
+    }
+    fn rename_pins(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+        let mut changed = false;
+        for pin in &mut self.pins {
+            if let Ok(suffix) = pin.strip_prefix(source) {
+                *pin = if suffix.as_os_str().is_empty() {
+                    destination.to_path_buf()
+                } else {
+                    destination.join(suffix)
+                };
+                changed = true;
+            }
+        }
+        if changed && let Some(storage) = &self.pin_path {
+            crate::pins::save(storage, &self.pins).map_err(|err| {
+                io::Error::other(format!("Renamed entry, but could not save pins: {err}"))
+            })?;
+        }
+        Ok(())
     }
     fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
         let path = Path::new(name);
@@ -310,6 +361,7 @@ impl State {
                 };
             }
         }
+        let pins = self.rename_pins(entry, &relative);
         if let Some(suffix) = affected {
             self.current = Some(if suffix.as_os_str().is_empty() {
                 relative
@@ -317,7 +369,7 @@ impl State {
                 relative.join(suffix)
             });
         }
-        self.refresh()
+        self.refresh().and(pins)
     }
     pub fn delete_entry(&mut self, entry: &Path) -> io::Result<()> {
         let full = self.checked_entry(entry)?;
@@ -351,8 +403,9 @@ impl State {
                 *recent = rel.clone();
             }
         }
+        let pins = self.rename_pins(&current, &rel);
         self.current = Some(rel);
-        self.refresh()
+        self.refresh().and(pins)
     }
     pub fn delete_current(&mut self) -> io::Result<()> {
         self.save()?;

@@ -9,6 +9,8 @@ use rune::{Chord, KeyEvent, Tx};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewNote,
+    Pin,
+    Unpin,
     NewFolder,
     Save,
     Workspace,
@@ -49,6 +51,11 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
+            Action::Pin => s
+                .current
+                .as_ref()
+                .is_some_and(|path| !s.pins.contains(path)),
+            Action::Unpin => s.current.as_ref().is_some_and(|path| s.pins.contains(path)),
             Action::NewNote | Action::NewFolder | Action::Refresh => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
@@ -69,6 +76,13 @@ pub fn registry() -> Vec<Command> {
             "Command palette",
             Some("mod+p"),
             "search actions commands",
+        ),
+        (Pin, "Pin current note", None, "favorite shortcut"),
+        (
+            Unpin,
+            "Unpin current note",
+            None,
+            "remove favorite shortcut",
         ),
         (Save, "Save note", Some("mod+s"), "save current file"),
         (Bold, "Toggle bold", Some("mod+b"), "format strong"),
@@ -259,6 +273,11 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     match action {
         Settings => crate::settings::open(s),
         NewNote => crate::start_dialog(s, "New note"),
+        Pin | Unpin => {
+            if let Some(path) = s.current.clone() {
+                crate::pins::toggle(s, &path);
+            }
+        }
         NewFolder => crate::start_dialog(s, "New folder"),
         Save => {
             let r = s.save();
