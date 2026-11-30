@@ -1,0 +1,64 @@
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  linux:
+    name: Linux x86-64
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libasound2-dev libudev-dev mesa-vulkan-drivers
+      - name: Check version
+        run: |
+          version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - run: cargo build --locked --release
+      - name: Package desktop build
+        run: |
+          package="munin-${GITHUB_REF_NAME}-linux-x86_64"
+          mkdir "$package"
+          install -m755 target/release/munin "$package/munin"
+          tar -czf "$package.tar.gz" "$package"
+          sha256sum "$package.tar.gz" > "$package.tar.gz.sha256"
+      - name: Smoke-test packaged launch
+        run: |
+          scratch=$(mktemp -d)
+          package="munin-${GITHUB_REF_NAME}-linux-x86_64"
+          tar -xzf "$package.tar.gz" -C "$scratch"
+          XDG_CONFIG_HOME="$scratch/config" \
+            "$scratch/$package/munin" --snap "$scratch/launch.png" --size 900x600
+          test -s "$scratch/launch.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: munin-*.tar.gz*
+
+  release:
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+      - name: Stage release for native verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" munin-*.tar.gz*
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes munin-*.tar.gz*
+          fi

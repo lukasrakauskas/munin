@@ -106,6 +106,18 @@ No account or hosted document service is required. **Automerge** merges concurre
 - Markdown only: attachments, empty folders, symlinks and nonportable paths are not synced. Limits: 8 MiB per note, 32 MiB total note text / saved sync history, 10,000 note records including tombstones, and 64 approved devices. Over-limit or unsafe inputs show errors rather than being silently skipped.
 - Incoming changes preserve buffered edits, but reset the current note's stale undo history when its source changes remotely. Both apps must run at overlapping times; sync does not continue after closing Munin.
 
+## Download Munin
+
+Verified desktop builds are listed on the [Releases page](https://github.com/lukasrakauskas/munin/releases). The Linux x86-64 archive targets Ubuntu 24.04 or a compatible system. Download the archive and its checksum, then extract and run it:
+
+```sh
+sha256sum --check munin-vVERSION-linux-x86_64.tar.gz.sha256
+tar -xzf munin-vVERSION-linux-x86_64.tar.gz
+./munin-vVERSION-linux-x86_64/munin
+```
+
+Replace `vVERSION` with the release tag. Use a graphical desktop session with a Vulkan driver and a working XDG desktop portal for folder selection. See the [desktop release checklist](docs/desktop-release.md) for platform verification.
+
 ## Run and develop
 
 ```sh
