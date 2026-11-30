@@ -16,6 +16,7 @@ mod live;
 mod live_tests;
 mod markdown;
 mod navigation;
+mod pins;
 mod recovery;
 mod replace;
 mod search;

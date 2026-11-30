@@ -9,6 +9,8 @@ use rune::{Chord, KeyEvent, Tx};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewNote,
+    Pin,
+    Unpin,
     DailyNote,
     DailyFolder,
     TemplateNote,
@@ -63,6 +65,11 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
+            Action::Pin => s
+                .current
+                .as_ref()
+                .is_some_and(|path| !s.pins.contains(path)),
+            Action::Unpin => s.current.as_ref().is_some_and(|path| s.pins.contains(path)),
             Action::Back => s.navigation.can_go(false),
             Action::Forward => s.navigation.can_go(true),
             Action::NewNote
@@ -94,6 +101,13 @@ pub fn registry() -> Vec<Command> {
             "Command palette",
             Some("mod+p"),
             "search actions commands",
+        ),
+        (Pin, "Pin current note", None, "favorite shortcut"),
+        (
+            Unpin,
+            "Unpin current note",
+            None,
+            "remove favorite shortcut",
         ),
         (
             DailyNote,
@@ -378,6 +392,11 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     match action {
         Settings => crate::settings::open(s),
         NewNote => crate::start_dialog(s, "New note"),
+        Pin | Unpin => {
+            if let Some(path) = s.current.clone() {
+                crate::pins::toggle(s, &path);
+            }
+        }
         DailyNote => {
             let result = crate::capture::open_today(s);
             crate::report(s, result);
