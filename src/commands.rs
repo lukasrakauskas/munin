@@ -17,6 +17,7 @@ pub enum Action {
     Find,
     SearchWorkspace,
     WorkspaceTasks,
+    ReplaceWorkspace,
     Sidebar,
     Close,
     Rename,
@@ -25,6 +26,7 @@ pub enum Action {
     Italic,
     Code,
     Link,
+    Image,
     Checkbox,
     Heading1,
     Heading2,
@@ -35,6 +37,8 @@ pub enum Action {
     Theme,
     Refresh,
     Settings,
+    NoteHistory,
+    RecentlyDeleted,
 }
 pub struct Command {
     pub action: Action,
@@ -55,7 +59,9 @@ impl Command {
             | Action::NewFolder
             | Action::Refresh
             | Action::SearchWorkspace
-            | Action::WorkspaceTasks => s.workspace.is_some(),
+            | Action::WorkspaceTasks
+            | Action::RecentlyDeleted
+            | Action::ReplaceWorkspace => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
     }
@@ -98,6 +104,12 @@ pub fn registry() -> Vec<Command> {
             "open checkboxes todo checklist",
         ),
         (
+            ReplaceWorkspace,
+            "Find and replace in workspace",
+            None,
+            "bulk replace text links across notes",
+        ),
+        (
             Edit,
             "Edit / finish current block",
             Some("mod+e"),
@@ -127,8 +139,21 @@ pub fn registry() -> Vec<Command> {
         ),
         (Rename, "Rename note", None, "change name"),
         (Delete, "Delete note…", None, "remove file confirmation"),
+        (
+            NoteHistory,
+            "Note history",
+            None,
+            "version revision restore previous",
+        ),
+        (
+            RecentlyDeleted,
+            "Recently deleted",
+            None,
+            "recover restore deleted notes",
+        ),
         (Code, "Toggle inline code", None, "format backticks"),
         (Link, "Insert link", None, "format url markdown"),
+        (Image, "Insert image…", None, "attach local file screenshot"),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
         (Heading2, "Heading 2", None, "format section"),
@@ -207,7 +232,7 @@ pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     false
 }
-fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
+pub(super) fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextEdit)) {
     if s.current.is_none() {
         return;
     }
@@ -269,7 +294,15 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     if s.settings
         && !matches!(
             action,
-            Settings | Theme | Workspace | Files | Commands | Sidebar | Refresh | SearchWorkspace
+            Settings
+                | Theme
+                | Workspace
+                | Files
+                | Commands
+                | Sidebar
+                | Refresh
+                | SearchWorkspace
+                | ReplaceWorkspace
         )
     {
         crate::settings::close(s);
@@ -291,10 +324,13 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             launcher::open(s, Scope::Tasks);
             s.launcher.search.schedule("", true, tx);
         }
+        ReplaceWorkspace => launcher::open(s, Scope::Replace),
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
         Rename => crate::start_dialog(s, "Rename note"),
         Delete => crate::start_dialog(s, "Delete note"),
+        NoteHistory => crate::history_ui::open(s, crate::history::Kind::Revision),
+        RecentlyDeleted => crate::history_ui::open(s, crate::history::Kind::Deleted),
         Bold => mutate(s, tx, |d| mark(d, "**")),
         Italic => mutate(s, tx, |d| mark(d, "*")),
         Code => mutate(s, tx, |d| mark(d, "`")),
@@ -309,6 +345,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             let start = a + label.len() + 3;
             d.set_selection(start, start + 3);
         }),
+        Image => crate::attachments::choose(s, tx),
         DeleteLine => mutate(s, tx, |d| {
             let (a, b) = line(d);
             d.set_selection(a, b);

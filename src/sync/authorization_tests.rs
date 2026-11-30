@@ -21,6 +21,7 @@ async fn consumed_invitation_device_is_visible_even_if_its_document_is_invalid()
     let (tx_a, rx_a) = mpsc::channel();
     let (tx_b, _) = mpsc::channel();
     let left = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: AutoCommit::new(),
         auth: Authorization {
             invite: Some(Invitation {
@@ -36,6 +37,7 @@ async fn consumed_invitation_device_is_visible_even_if_its_document_is_invalid()
         .put(ROOT, "invalid-note", "not a note record")
         .unwrap();
     let right = Arc::new(Mutex::new(SessionState {
+        attachments: Default::default(),
         doc: malformed,
         auth: Authorization::default(),
         name: "Guest".into(),

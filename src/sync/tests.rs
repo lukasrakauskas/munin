@@ -200,6 +200,50 @@ fn failed_device_removal_stops_networking_instead_of_hiding_live_authorization()
 }
 
 #[test]
+fn peer_settings_failure_keeps_following_events_and_retries_persistence() {
+    use super::network::{Event, Peer, Worker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut sync = super::Sync::load(Some(dir.path()));
+    sync.set_enabled(true).unwrap();
+    let (worker, events) = Worker::for_events();
+    sync.worker = Some(worker);
+
+    let file = dir.path().join(".munin-sync/device.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let id = iroh::SecretKey::generate().public();
+    events
+        .send(Event::Peer(Peer {
+            addr: id.into(),
+            name: "Laptop".into(),
+        }))
+        .ok()
+        .unwrap();
+    events.send(Event::Document(vec![1, 2, 3])).ok().unwrap();
+    events.send(Event::Synced(id)).ok().unwrap();
+
+    assert!(sync.events().is_err());
+    assert!(sync.peer_config_error.is_some());
+    assert_eq!(sync.peers().len(), 1);
+    assert!(sync.pending.is_empty());
+    assert!(sync.last_success.is_none());
+
+    assert!(sync.events().unwrap());
+    assert_eq!(sync.pending, [vec![1, 2, 3]]);
+    assert!(sync.last_success.is_some());
+    assert!(sync.peer_config_error.is_some());
+
+    fs::remove_dir(&file).unwrap();
+    assert!(sync.events().unwrap());
+    assert!(sync.peer_config_error.is_none());
+    assert_eq!(sync.peers().len(), 1);
+    let persisted: super::Config = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(persisted.peers.len(), 1);
+    assert_eq!(persisted.peers[0].addr.id, id);
+}
+
+#[test]
 fn new_pairing_celebrates_only_after_first_successful_exchange() {
     let dir = tempfile::tempdir().unwrap();
     let mut sync = super::Sync::load(Some(dir.path()));
@@ -345,4 +389,126 @@ fn unsafe_paths_and_symlink_parents_are_rejected_and_metadata_is_hidden() {
         assert!(store.materialize().is_err());
         assert!(!outside.path().join("attack.md").exists());
     }
+}
+
+#[test]
+fn editor_changes_during_background_reconciliation_survive_and_merge() {
+    use crate::state::State;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("note.md"), "middle").unwrap();
+    let mut state = State::restore(Some(dir.path().into()), Some("note.md".into()));
+    state.sync.set_enabled(true).unwrap();
+    state.sync.worker = None;
+    super::capture(&mut state);
+
+    let remote_dir = tempfile::tempdir().unwrap();
+    let mut remote = Store::open(remote_dir.path()).unwrap();
+    remote.merge(state.sync.snapshot()).unwrap();
+    remote.materialize().unwrap();
+    fs::write(remote_dir.path().join("note.md"), "before middle").unwrap();
+    remote.scan().unwrap();
+    state.sync.pending.push(remote.snapshot());
+
+    state.edit.text = "middle after".into();
+    super::poll(&mut state, &mut rune::Tx::default());
+    assert!(state.sync.in_flight.is_some());
+    state.edit.text.push_str(" again");
+    super::settle(&mut state).unwrap();
+    assert_eq!(state.edit.text, "middle after again");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("note.md")).unwrap(),
+        "before middle after"
+    );
+
+    state.save().unwrap();
+    assert_eq!(state.saved, "before middle after again");
+    assert_eq!(state.edit.text, state.saved);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("note.md")).unwrap(),
+        state.saved
+    );
+}
+
+#[test]
+fn background_reconciliation_picks_up_external_file_changes() {
+    use crate::state::State;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("note.md"), "base").unwrap();
+    let mut state = State::restore(Some(dir.path().into()), Some("note.md".into()));
+    state.sync.set_enabled(true).unwrap();
+    state.sync.worker = None;
+    super::capture(&mut state);
+
+    fs::write(dir.path().join("note.md"), "changed externally").unwrap();
+    fs::write(dir.path().join("new.md"), "added externally").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while state.edit.text != "changed externally" && Instant::now() < deadline {
+        state.sync.last_poll = None;
+        super::poll(&mut state, &mut rune::Tx::default());
+        super::settle(&mut state).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(state.edit.text, "changed externally");
+    assert!(state.files.get("new.md").is_some());
+}
+
+#[test]
+#[ignore = "large generated workspace; run with --ignored --nocapture to measure"]
+fn sync_timing_sample() {
+    use crate::state::State;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..1000 {
+        fs::write(
+            dir.path().join(format!("{index:04}.md")),
+            format!(
+                "# Note {index}\n\n{}",
+                "A line of workspace text.\n".repeat(20)
+            ),
+        )
+        .unwrap();
+    }
+    let mut state = State::restore(Some(dir.path().into()), Some("0000.md".into()));
+    state.sync.set_enabled(true).unwrap();
+    state.sync.worker = None;
+    super::capture(&mut state);
+
+    let mut idle = Vec::new();
+    let mut typing = Vec::new();
+    let mut reconcile = Vec::new();
+    let original = state.edit.text.clone();
+    for edit in [false, true] {
+        for i in 0..8 {
+            if edit {
+                state.edit.text = format!("{original}\nEdit {i}");
+            }
+            state.sync.last_poll = None;
+            let started = Instant::now();
+            super::poll(&mut state, &mut rune::Tx::default());
+            let dispatch = started.elapsed();
+            super::settle(&mut state).unwrap();
+            if edit {
+                typing.push(dispatch);
+                reconcile.push(started.elapsed());
+            } else {
+                idle.push(dispatch);
+            }
+        }
+    }
+
+    fn print(name: &str, values: &mut [Duration]) {
+        values.sort();
+        println!(
+            "{name}: median {:.3} ms, max {:.3} ms",
+            values[4].as_secs_f64() * 1000.0,
+            values[7].as_secs_f64() * 1000.0
+        );
+    }
+    print("idle UI tick", &mut idle);
+    print("typing UI tick", &mut typing);
+    print("dirty reconciliation", &mut reconcile);
 }

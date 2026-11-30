@@ -290,3 +290,41 @@ fn workspace_search_rejects_stale_match_offsets() {
     assert!(rt.state.edit.selected().is_empty());
     assert!(rt.state.error.as_deref().unwrap().contains("changed"));
 }
+
+#[test]
+fn workspace_replace_previews_then_applies_only_checked_matches() {
+    fn click(rt: &mut Runtime<State>, name: &str) {
+        let (x, y) = rt.find(name).unwrap_or_else(|| panic!("missing {name}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.1);
+    }
+
+    let (dir, mut rt) = setup();
+    let path = dir.path().join("Project Journal.md");
+    std::fs::write(&path, "find me twice, find me again\r\n").unwrap();
+    rt.poll = Some(|s, _, tx| crate::replace::poll(s, tx));
+    chord(&mut rt, 'p', false);
+    type_text(&mut rt, "find and replace");
+    key(&mut rt, rune::Key::Enter);
+    assert!(rt.find("workspace-replace-dialog").is_some());
+    type_text(&mut rt, "find me");
+    click(&mut rt, "replace-with");
+    type_text(&mut rt, "found");
+    click(&mut rt, "replace-preview");
+    for _ in 0..200 {
+        if rt.find("replace-match-0-0").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(0.05);
+    }
+    click(&mut rt, "replace-match-0-0");
+    click(&mut rt, "replace-apply");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "find me twice, found again\r\n"
+    );
+    assert!(rt.find("replace-outcome-rows").is_some());
+}

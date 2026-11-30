@@ -8,6 +8,7 @@ pub fn reading(
     width: f32,
     note: std::path::PathBuf,
     block: std::ops::Range<usize>,
+    images: std::rc::Rc<std::collections::BTreeMap<String, rune::Image>>,
 ) -> El {
     let rendered = blake3::hash(source.as_bytes());
     let style = MarkdownStyle::from_kit(k)
@@ -22,6 +23,7 @@ pub fn reading(
         .diagram(k.c.layer_01, k.c.border_focus, k.c.text_accent);
     let code_kit = k.clone();
     Markdown::new(source)
+        .images(move |url| images.get(url).cloned())
         .code_frame(move |card, frame| {
             code_frame(card, frame.source, frame.language, frame.index, &code_kit)
         })
