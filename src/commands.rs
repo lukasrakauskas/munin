@@ -9,6 +9,9 @@ use rune::{Chord, KeyEvent, Tx};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewNote,
+    DailyNote,
+    DailyFolder,
+    TemplateNote,
     NewFolder,
     Save,
     Workspace,
@@ -49,7 +52,12 @@ impl Command {
             | Action::Commands
             | Action::Sidebar
             | Action::Theme => true,
-            Action::NewNote | Action::NewFolder | Action::Refresh => s.workspace.is_some(),
+            Action::NewNote
+            | Action::NewFolder
+            | Action::Refresh
+            | Action::DailyNote
+            | Action::DailyFolder
+            | Action::TemplateNote => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
     }
@@ -69,6 +77,24 @@ pub fn registry() -> Vec<Command> {
             "Command palette",
             Some("mod+p"),
             "search actions commands",
+        ),
+        (
+            DailyNote,
+            "Open today's note",
+            Some("mod+shift+d"),
+            "daily journal capture",
+        ),
+        (
+            DailyFolder,
+            "Daily notes folder",
+            None,
+            "configure journal path",
+        ),
+        (
+            TemplateNote,
+            "New note from template",
+            None,
+            "create markdown boilerplate",
         ),
         (Save, "Save note", Some("mod+s"), "save current file"),
         (Bold, "Toggle bold", Some("mod+b"), "format strong"),
@@ -158,6 +184,7 @@ pub fn hint(shortcut: &str) -> String {
             .replace("+f", "+F")
             .replace("+e", "+E")
             .replace("+w", "+W")
+            .replace("+d", "+D")
     }
 }
 pub fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -259,6 +286,20 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     match action {
         Settings => crate::settings::open(s),
         NewNote => crate::start_dialog(s, "New note"),
+        DailyNote => {
+            let result = crate::capture::open_today(s);
+            crate::report(s, result);
+        }
+        DailyFolder => match crate::capture::daily_folder(s) {
+            Ok(folder) => {
+                crate::start_dialog(s, "Daily notes folder");
+                s.input = rune::TextEdit::new(folder);
+                s.input.anchor = 0;
+                s.input.focused = true;
+            }
+            Err(err) => crate::report(s, Err(err)),
+        },
+        TemplateNote => crate::start_dialog(s, "New note from template"),
         NewFolder => crate::start_dialog(s, "New folder"),
         Save => {
             let r = s.save();

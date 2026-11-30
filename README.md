@@ -30,6 +30,12 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 
 [File switcher](docs/images/file-switcher.png) · [Light palette](docs/images/command-palette-light.png)
 
+## Quick capture
+
+Use **Open today's note** (Ctrl/Cmd+Shift+D) to open or create a note named for your local date. **Daily notes folder** changes the workspace-relative folder from `Daily`. Leave the folder blank to use the workspace root.
+
+Save editable Markdown templates in the workspace's `Templates` folder. Choose **New note from template** in the launcher, select a template, and name the new note. `{{title}}` expands to the note's filename without its extension and `{{date}}` expands to the local date.
+
 ## Shortcuts
 
 `Ctrl` on Windows/Linux; `Cmd` on macOS. Supported bindings follow Obsidian's command palette, quick switcher and editing conventions. **K is deliberately overridden for the combined launcher requested for Munin**, rather than Obsidian's insert-link shortcut; insert links through the palette.

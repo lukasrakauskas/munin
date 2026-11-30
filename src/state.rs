@@ -187,7 +187,7 @@ impl State {
         }
         s
     }
-    fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
+    pub(crate) fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
         let path = Path::new(name);
         if name.is_empty()
             || !path
@@ -215,13 +215,15 @@ impl State {
         Ok(relative)
     }
     pub fn create_note(&mut self, name: &str) -> io::Result<()> {
+        self.create_note_with_text(name, "")
+    }
+    pub(crate) fn create_note_with_text(&mut self, name: &str, text: &str) -> io::Result<()> {
         self.save()?;
         let rel = self.destination(name, true)?;
         let path = self.workspace.as_ref().unwrap().join(&rel);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(text.as_bytes())?;
+        file.persist_noclobber(path).map_err(|err| err.error)?;
         self.refresh()?;
         self.open_file(rel)?;
         self.live = crate::live::LiveEditor::default();
@@ -232,7 +234,7 @@ impl State {
         std::fs::create_dir(self.workspace.as_ref().unwrap().join(rel))?;
         self.refresh()
     }
-    fn checked_entry(&self, entry: &Path) -> io::Result<PathBuf> {
+    pub(crate) fn checked_entry(&self, entry: &Path) -> io::Result<PathBuf> {
         if entry.as_os_str().is_empty()
             || !entry
                 .components()

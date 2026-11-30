@@ -528,6 +528,47 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
         .fill(k.c.layer_01)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(text(mode).font(k.ty.body_medium).color(k.c.text_base));
+    if mode == "New note from template" {
+        match crate::capture::templates(s) {
+            Ok(templates) if templates.is_empty() => {
+                d = d.child(
+                    text("Add Markdown files to the Templates folder to use them here.")
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .w_full()
+                        .wrap(),
+                );
+            }
+            Ok(templates) => {
+                for template in templates {
+                    d = d.child(
+                        Button::new(template.display().to_string())
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |s: &mut State| {
+                                start_dialog(s, "Name the new note");
+                                s.dialog_target = Some(template.clone());
+                            })
+                            .build(k),
+                    );
+                }
+            }
+            Err(err) => {
+                d = d.child(
+                    text(err.to_string())
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .w_full()
+                        .wrap(),
+                )
+            }
+        }
+        return d.child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| super::dismiss_dialog(s))
+                .build(k),
+        );
+    }
     if mode.starts_with("Delete ") {
         d = d.child(
             text(if mode == "Delete entry" {
@@ -552,6 +593,8 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                 .width(None)
                 .placeholder(if mode == "Quick open" {
                     "Search notes by path…"
+                } else if mode == "Daily notes folder" {
+                    "Workspace-relative folder (blank for workspace root)"
                 } else {
                     "Name or folder/name"
                 })
