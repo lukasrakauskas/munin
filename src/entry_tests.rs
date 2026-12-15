@@ -43,7 +43,7 @@ fn entry_mutations_reject_collisions_traversal_and_conflicts() {
 }
 
 #[test]
-fn deleting_inactive_note_preserves_active_dirty_buffer_and_only_empty_folders_delete() {
+fn deleting_inactive_note_preserves_active_dirty_buffer_and_moves_folders_to_history() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("note.md"), "active").unwrap();
     fs::write(dir.path().join("other.md"), "other").unwrap();
@@ -60,8 +60,81 @@ fn deleting_inactive_note_preserves_active_dirty_buffer_and_only_empty_folders_d
     );
     fs::create_dir(dir.path().join("full")).unwrap();
     fs::write(dir.path().join("full/keep.txt"), "keep").unwrap();
-    assert!(s.delete_entry(Path::new("full")).is_err());
-    assert!(dir.path().join("full/keep.txt").exists());
+    s.delete_entry(Path::new("full")).unwrap();
+    assert!(!dir.path().join("full").exists());
+    s.open_history(crate::history::Kind::Deleted).unwrap();
+    let index = s
+        .history
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|entry| entry.note() == Path::new("full"))
+        .unwrap();
+    assert!(s.history.as_ref().unwrap().entries[index].is_folder());
+    s.preview_history(index).unwrap();
+    assert_eq!(s.deleted_restore_path().unwrap(), "full");
+    s.restore_deleted("full").unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("full/keep.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn deleting_folder_with_active_note_saves_and_restores_whole_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/sub")).unwrap();
+    fs::write(dir.path().join("docs/note.md"), "old").unwrap();
+    fs::write(dir.path().join("docs/sub/data.txt"), "keep").unwrap();
+    let mut s = State::restore(Some(dir.path().into()), Some("docs/note.md".into()));
+    s.edit.text = "new".into();
+    s.delete_entry(Path::new("docs")).unwrap();
+    assert!(s.current.is_none());
+    assert!(!dir.path().join("docs").exists());
+    assert!(s.edit.text.is_empty());
+
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join("docs/note.md"), "replacement").unwrap();
+    s.open_history(crate::history::Kind::Deleted).unwrap();
+    assert!(s.deleted_restore_path().unwrap() == "docs (restored)");
+    s.restore_deleted("docs (restored)").unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs (restored)/note.md")).unwrap(),
+        "new"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs (restored)/sub/data.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs/note.md")).unwrap(),
+        "replacement"
+    );
+    assert!(s.history.as_ref().unwrap().entries.is_empty());
+}
+
+#[test]
+fn folder_retention_prunes_archived_folder_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["first", "second"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+        fs::write(dir.path().join(name).join("note.md"), name).unwrap();
+        crate::history::archive_folder(dir.path(), Path::new(name), &dir.path().join(name))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let mut s = State::restore(Some(dir.path().into()), None);
+    s.apply_retention(crate::history::Retention {
+        revisions: 25,
+        deleted: 1,
+    })
+    .unwrap();
+    s.open_history(crate::history::Kind::Deleted).unwrap();
+    let entries = &s.history.as_ref().unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].note(), Path::new("second"));
+    assert!(entries[0].is_folder());
 }
 
 #[cfg(unix)]
@@ -75,6 +148,7 @@ fn entry_mutations_refuse_symlinks_and_symlink_parents() {
     let mut s = State::restore(Some(dir.path().into()), None);
     assert!(s.rename_entry(Path::new("link.md"), "new").is_err());
     assert!(s.delete_entry(Path::new("link.md")).is_err());
+    assert!(s.delete_entry(Path::new("alias")).is_err());
     assert!(s.rename_entry(Path::new("alias/note.md"), "new").is_err());
     assert!(s.delete_entry(Path::new("alias/note.md")).is_err());
     assert_eq!(

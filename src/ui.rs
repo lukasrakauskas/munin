@@ -778,14 +778,24 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                 .color(k.c.text_muted),
         );
     } else if mode.starts_with("Delete ") {
+        let target = s
+            .dialog_target
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(""));
+        let folder = mode == "Delete entry"
+            && s.workspace
+                .as_ref()
+                .is_some_and(|root| root.join(target).is_dir());
         d = d.child(
-            text(if mode == "Delete entry" {
+            text(if mode == "Delete entry" && folder {
                 format!(
-                    "Delete {}? Notes can be recovered from Recently deleted. Only empty folders can be deleted.",
-                    s.dialog_target
-                        .as_deref()
-                        .unwrap_or_else(|| std::path::Path::new(""))
-                        .display()
+                    "Delete folder {}? The folder and all of its contents move to Recently deleted and can be restored later.",
+                    target.display()
+                )
+            } else if mode == "Delete entry" {
+                format!(
+                    "Delete {}? You can recover it from Recently deleted.",
+                    target.display()
                 )
             } else {
                 "Delete the current note? You can recover it from Recently deleted.".into()
@@ -803,6 +813,8 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                     "Search notes by path…"
                 } else if mode == "Daily notes folder" {
                     "Workspace-relative folder (blank for workspace root)"
+                } else if mode == "Restore deleted folder" {
+                    "Folder path"
                 } else {
                     "Name or folder/name"
                 })
@@ -862,6 +874,8 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                     "Clear history"
                 } else if mode == "Restore deleted note" {
                     "Restore note"
+                } else if mode == "Restore deleted folder" {
+                    "Restore folder"
                 } else if mode == "Restore workspace backup" {
                     "Restore backup"
                 } else if mode == "Discard unsaved edits" {

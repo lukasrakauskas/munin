@@ -147,7 +147,7 @@ fn submit(s: &mut State) {
             .and_then(|p| s.delete_entry(p)),
         Some("Save a copy") => s.save_recovery_copy(&name),
         Some("Discard unsaved edits") => s.discard_checkpoint(),
-        Some("Restore deleted note") => s.restore_deleted(&name),
+        Some("Restore deleted note") | Some("Restore deleted folder") => s.restore_deleted(&name),
         Some("Clear workspace history") => s.purge_history(),
         Some("Clean unused attachments") => crate::attachments::cleanup(s),
         Some("Restore workspace backup") => crate::backup::apply(s),

@@ -367,8 +367,26 @@ impl State {
             return self.delete_current();
         }
         if full.is_dir() {
-            // Never recursively remove a folder, including non-Markdown files hidden by the tree.
-            std::fs::remove_dir(full)?;
+            let contained_current = self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.starts_with(entry));
+            if contained_current {
+                self.save()?;
+            }
+            let full = self.checked_entry(entry)?;
+            let root = self
+                .workspace
+                .as_ref()
+                .ok_or_else(|| io::Error::other("No workspace"))?;
+            history::archive_folder(root, entry, &full)?;
+            if contained_current {
+                self.history = None;
+                self.current = None;
+                self.edit = TextEdit::new("");
+                self.live = crate::live::LiveEditor::default();
+                self.saved.clear();
+            }
         } else {
             let bytes = std::fs::read(&full)?;
             self.remove_note(entry, &full, &bytes)?;

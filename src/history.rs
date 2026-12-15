@@ -120,6 +120,15 @@ fn prune_versions(root: &Path, limit: usize) {
     }
 }
 
+fn remove_entry(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
 fn prune_deleted(root: &Path, limit: usize) {
     let Ok(directory) = history_root(root, false) else {
         return;
@@ -131,19 +140,23 @@ fn prune_deleted(root: &Path, limit: usize) {
         .flatten()
         .filter_map(|file| {
             let path = file.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("snapshot")
-                || !file.file_type().is_ok_and(|ty| ty.is_file())
+            let kind = file.file_type().ok()?;
+            if kind.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("snapshot") {
+                let (header, _) = read_entry(&path).ok()?;
+                (!header.folder).then_some((header.created, path))
+            } else if kind.is_dir()
+                && path.extension().and_then(|ext| ext.to_str()) == Some("folder")
             {
-                return None;
+                let (header, _) = read_entry(&path.join(FOLDER_HEADER)).ok()?;
+                header.folder.then_some((header.created, path))
+            } else {
+                None
             }
-            read_entry(&path)
-                .ok()
-                .map(|(header, _)| (header.created, path))
         })
         .collect();
     snapshots.sort_unstable_by_key(|(created, _)| std::cmp::Reverse(*created));
     for (_, path) in snapshots.into_iter().skip(limit) {
-        let _ = fs::remove_file(path);
+        let _ = remove_entry(&path);
     }
 }
 
@@ -157,6 +170,8 @@ pub enum Kind {
 struct Header {
     note: PathBuf,
     created: i64,
+    #[serde(default)]
+    folder: bool,
 }
 
 pub struct Entry {
@@ -167,6 +182,10 @@ pub struct Entry {
 impl Entry {
     pub fn note(&self) -> &Path {
         &self.header.note
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.header.folder
     }
 
     pub fn date(&self) -> String {
@@ -180,10 +199,18 @@ impl Entry {
     }
 
     fn preview(&self, root: &Path, kind: Kind) -> io::Result<String> {
+        if self.header.folder {
+            return Ok(
+                "Deleted folder. Restore to recover the folder and all its contents.".into(),
+            );
+        }
         Ok(String::from_utf8_lossy(&self.bytes(root, kind)?).into_owned())
     }
 
     fn bytes(&self, root: &Path, kind: Kind) -> io::Result<Vec<u8>> {
+        if self.header.folder {
+            return Err(io::Error::other("Folder history entry has no note text"));
+        }
         let directory = entries_dir(root, kind, self.note(), false)?;
         if self.path.parent() != Some(&directory) {
             return Err(io::Error::other(
@@ -233,6 +260,20 @@ fn validate_note(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_folder(path: &Path) -> io::Result<()> {
+    let mut parts = path.components();
+    let Some(Component::Normal(first)) = parts.next() else {
+        return Err(io::Error::other("Invalid history folder path"));
+    };
+    if first == META
+        || first == crate::attachments::DIR
+        || !parts.all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::other("Invalid history folder path"));
+    }
+    Ok(())
+}
+
 fn history_root(root: &Path, create: bool) -> io::Result<PathBuf> {
     let meta = root.join(META);
     safe_dir(&meta, create)?;
@@ -265,6 +306,7 @@ fn record(root: &Path, kind: Kind, note: &Path, source: &[u8]) -> io::Result<Pat
         &Header {
             note: note.to_path_buf(),
             created: Utc::now().timestamp_micros(),
+            folder: false,
         },
     )?;
     file.write_all(b"\n")?;
@@ -305,6 +347,43 @@ pub fn archive_attachment(root: &Path, key: &str, bytes: &[u8]) -> io::Result<()
     }
 }
 
+const FOLDER_HEADER: &str = "header.json";
+const FOLDER_CONTENT: &str = "content";
+
+pub fn archive_folder(root: &Path, relative: &Path, full: &Path) -> io::Result<()> {
+    validate_folder(relative)?;
+    let metadata = fs::symlink_metadata(full)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(io::Error::other("Only real folders can be archived"));
+    }
+    let directory = entries_dir(root, Kind::Deleted, Path::new(""), true)?;
+    let entry = directory.join(format!("{}.folder", uuid::Uuid::new_v4()));
+    fs::create_dir(&entry)?;
+    let result = (|| {
+        let mut header = fs::File::create(entry.join(FOLDER_HEADER))?;
+        serde_json::to_writer(
+            &mut header,
+            &Header {
+                note: relative.to_path_buf(),
+                created: Utc::now().timestamp_micros(),
+                folder: true,
+            },
+        )?;
+        header.write_all(b"\n")?;
+        header.sync_all()?;
+        fs::rename(full, entry.join(FOLDER_CONTENT))
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&entry);
+        return Err(error);
+    }
+    let limits = retention(root);
+    if limits.deleted > 0 {
+        prune_deleted(root, limits.deleted);
+    }
+    Ok(())
+}
+
 pub fn retain_before(
     root: &Path,
     kind: Kind,
@@ -343,7 +422,11 @@ fn read_entry(path: &Path) -> io::Result<(Header, BufReader<fs::File>)> {
         return Err(io::Error::other("Invalid history entry header"));
     }
     let header: Header = serde_json::from_str(&header)?;
-    validate_note(&header.note)?;
+    if header.folder {
+        validate_folder(&header.note)?;
+    } else {
+        validate_note(&header.note)?;
+    }
     Ok((header, reader))
 }
 
@@ -357,13 +440,29 @@ fn list(root: &Path, kind: Kind, note: &Path) -> io::Result<Vec<Entry>> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("snapshot")
-            || !entry.file_type()?.is_file()
+        let kind_of = entry.file_type()?;
+        if kind_of.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("snapshot") {
+            let (header, _) = read_entry(&path)?;
+            if header.folder {
+                continue;
+            }
+            entries.push(Entry { header, path });
+        } else if kind == Kind::Deleted
+            && kind_of.is_dir()
+            && path.extension().and_then(|ext| ext.to_str()) == Some("folder")
         {
-            continue;
+            let Ok((header, _)) = read_entry(&path.join(FOLDER_HEADER)) else {
+                continue;
+            };
+            let content = path.join(FOLDER_CONTENT);
+            if !header.folder
+                || !fs::symlink_metadata(&content)
+                    .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+            {
+                continue;
+            }
+            entries.push(Entry { header, path });
         }
-        let (header, _) = read_entry(&path)?;
-        entries.push(Entry { header, path });
     }
     entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.header.created));
     Ok(entries)
@@ -469,7 +568,9 @@ impl State {
     }
 
     pub fn deleted_restore_path(&self) -> io::Result<String> {
-        let path = self.selected_deletion()?.note();
+        let entry = self.selected_deletion()?;
+        let path = entry.note();
+        let folder = entry.is_folder();
         let root = self
             .workspace
             .as_ref()
@@ -480,15 +581,30 @@ impl State {
         } else {
             Path::new("")
         };
-        let original = parent.join(path.file_name().unwrap());
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("Invalid deleted path"))?;
+        let original = parent.join(file_name);
+        let (stem, extension) = if folder {
+            (file_name.to_string_lossy().into_owned(), String::new())
+        } else {
+            (
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                path.extension()
+                    .map(|ext| format!(".{}", ext.to_string_lossy()))
+                    .unwrap_or_else(|| ".md".into()),
+            )
+        };
         let alternatives = (1..=1000).map(|n| {
             let suffix = if n == 1 {
                 String::new()
             } else {
                 format!(" {n}")
             };
-            parent.join(format!("{stem} (restored{suffix}).md"))
+            parent.join(format!("{stem} (restored{suffix}){extension}"))
         });
         for candidate in std::iter::once(original).chain(alternatives) {
             match fs::symlink_metadata(root.join(&candidate)) {
@@ -499,24 +615,63 @@ impl State {
                 Err(e) => return Err(e),
             }
         }
-        Err(io::Error::other(
-            "Choose a different path for this deleted note",
-        ))
+        Err(io::Error::other(if folder {
+            "Choose a different path for this deleted folder"
+        } else {
+            "Choose a different path for this deleted note"
+        }))
     }
 
     pub fn restore_deleted(&mut self, name: &str) -> io::Result<()> {
         let root = self
             .workspace
-            .as_ref()
+            .clone()
             .ok_or_else(|| io::Error::other("No workspace"))?;
-        let entry = self.selected_deletion()?;
-        let bytes = entry.bytes(root, Kind::Deleted)?;
-        let archive = entry.path.clone();
+        let (folder, archive, bytes) = {
+            let entry = self.selected_deletion()?;
+            let folder = entry.is_folder();
+            let archive = entry.path.clone();
+            let bytes = if folder {
+                let content = archive.join(FOLDER_CONTENT);
+                let metadata = fs::symlink_metadata(&content)?;
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    return Err(io::Error::other("Deleted folder archive is damaged"));
+                }
+                None
+            } else {
+                Some(entry.bytes(&root, Kind::Deleted)?)
+            };
+            (folder, archive, bytes)
+        };
         self.save()?;
-        let relative = self.destination(name, true)?;
-        validate_note(&relative)?;
-        let root = self.workspace.as_ref().unwrap();
+        let relative = self.destination(name, !folder)?;
+        if folder {
+            validate_folder(&relative)?;
+        } else {
+            validate_note(&relative)?;
+        }
+        let mut cursor = root.clone();
+        if let Some(parent) = relative.parent() {
+            for component in parent.components() {
+                cursor.push(component);
+                if fs::symlink_metadata(&cursor)?.file_type().is_symlink() {
+                    return Err(io::Error::other("Restore path cannot use a symlink parent"));
+                }
+            }
+        }
         let path = root.join(&relative);
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(io::Error::other("Restore destination already exists"));
+        }
+        if folder {
+            let content = archive.join(FOLDER_CONTENT);
+            fs::rename(&content, &path)?;
+            let _ = fs::remove_dir_all(&archive);
+            self.refresh()?;
+            self.open_history(Kind::Deleted)?;
+            return Ok(());
+        }
+        let bytes = bytes.unwrap();
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
