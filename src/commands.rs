@@ -38,6 +38,8 @@ pub enum Action {
     Outline,
     Image,
     CleanAttachments,
+    ExportBackup,
+    RestoreBackup,
     Checkbox,
     Heading1,
     Heading2,
@@ -83,6 +85,8 @@ impl Command {
             | Action::DailyNote
             | Action::DailyFolder
             | Action::CleanAttachments
+            | Action::ExportBackup
+            | Action::RestoreBackup
             | Action::TemplateNote => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
@@ -236,6 +240,18 @@ pub fn registry() -> Vec<Command> {
             "Clean unused image attachments",
             None,
             "remove unused images attachments storage cleanup",
+        ),
+        (
+            ExportBackup,
+            "Export workspace backup…",
+            None,
+            "save archive copy export notes images",
+        ),
+        (
+            RestoreBackup,
+            "Restore workspace backup…",
+            None,
+            "import restore archive copy notes images",
         ),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
@@ -464,6 +480,8 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         }),
         Image => crate::attachments::choose(s, tx),
         CleanAttachments => crate::attachments::start_cleanup(s),
+        ExportBackup => crate::backup::begin_export(s, tx),
+        RestoreBackup => crate::backup::begin_restore(s, tx),
         DeleteLine => mutate(s, tx, |d| {
             let (a, b) = line(d);
             d.set_selection(a, b);

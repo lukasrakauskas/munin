@@ -79,13 +79,23 @@ pub fn view(s: &State, k: &Kit) -> El {
                         .key("close-history"),
                 ),
         )
-        .child(
+        .child({
+            let retention = s
+                .workspace
+                .as_deref()
+                .map(crate::history::retention)
+                .unwrap_or_default();
+            let deleted = if retention.deleted == 0 {
+                "Deleted notes stay here until restored or cleared."
+            } else {
+                "The oldest deleted-note copies are removed beyond the configured limit."
+            };
             text(format!(
-                "Munin keeps the latest {} revisions per note path on this device. Deleted notes stay here until restored or cleared. Device sync data and history on other devices have their own retention.",
-                crate::history::MAX_REVISIONS
+                "Munin keeps the latest {} revisions per note path on this device. {deleted} Device sync data and history on other devices have their own retention.",
+                retention.revisions
             ))
-                .w_full().wrap().font(k.ty.ui).color(k.c.text_muted),
-        )
+            .w_full().wrap().font(k.ty.ui).color(k.c.text_muted)
+        })
         .child(
             Button::new(if deleted { "Open note history" } else { "Recently deleted" })
                 .variant(ButtonVariant::Ghost)

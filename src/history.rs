@@ -10,6 +10,142 @@ use std::{
 
 const HISTORY: &str = "history";
 pub const MAX_REVISIONS: usize = 25;
+pub const MAX_REVISION_LIMIT: usize = 500;
+pub const MAX_DELETED_LIMIT: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Retention {
+    pub revisions: usize,
+    pub deleted: usize,
+}
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            revisions: MAX_REVISIONS,
+            deleted: 0,
+        }
+    }
+}
+impl Retention {
+    fn valid(self) -> bool {
+        (1..=MAX_REVISION_LIMIT).contains(&self.revisions) && self.deleted <= MAX_DELETED_LIMIT
+    }
+    pub fn parse(revisions: &str, deleted: &str) -> io::Result<Self> {
+        let revisions = revisions
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|value| (1..=MAX_REVISION_LIMIT).contains(value))
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "Saved revisions per note must be from 1 to {MAX_REVISION_LIMIT}"
+                ))
+            })?;
+        let deleted = deleted
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|value| *value <= MAX_DELETED_LIMIT)
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "Deleted notes to keep must be from 0 to {MAX_DELETED_LIMIT} (0 keeps all)"
+                ))
+            })?;
+        Ok(Self { revisions, deleted })
+    }
+}
+
+pub fn retention(root: &Path) -> Retention {
+    let path = root.join(META).join("history.json");
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Retention>(&bytes).ok())
+        .filter(|r| r.valid())
+        .unwrap_or_default()
+}
+
+pub fn set_retention(root: &Path, retention: Retention) -> io::Result<()> {
+    if !retention.valid() {
+        return Err(io::Error::other("Invalid history retention"));
+    }
+    let meta = root.join(META);
+    safe_dir(&meta, true)?;
+    crate::sync::store::atomic(
+        &meta.join("history.json"),
+        &serde_json::to_vec(&retention).map_err(io::Error::other)?,
+    )?;
+    prune_versions(root, retention.revisions);
+    if retention.deleted > 0 {
+        prune_deleted(root, retention.deleted);
+    }
+    Ok(())
+}
+
+fn prune_versions(root: &Path, limit: usize) {
+    let Ok(versions) = history_root(root, false) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(versions.join("versions")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_type()
+            .is_ok_and(|ty| ty.is_dir() && !ty.is_symlink())
+        {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        let mut snapshots: Vec<_> = files
+            .flatten()
+            .filter_map(|file| {
+                let path = file.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("snapshot")
+                    || !file.file_type().is_ok_and(|ty| ty.is_file())
+                {
+                    return None;
+                }
+                read_entry(&path)
+                    .ok()
+                    .map(|(header, _)| (header.created, path))
+            })
+            .collect();
+        snapshots.sort_unstable_by_key(|(created, _)| std::cmp::Reverse(*created));
+        for (_, path) in snapshots.into_iter().skip(limit) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn prune_deleted(root: &Path, limit: usize) {
+    let Ok(directory) = history_root(root, false) else {
+        return;
+    };
+    let Ok(files) = fs::read_dir(directory.join("deleted")) else {
+        return;
+    };
+    let mut snapshots: Vec<_> = files
+        .flatten()
+        .filter_map(|file| {
+            let path = file.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("snapshot")
+                || !file.file_type().is_ok_and(|ty| ty.is_file())
+            {
+                return None;
+            }
+            read_entry(&path)
+                .ok()
+                .map(|(header, _)| (header.created, path))
+        })
+        .collect();
+    snapshots.sort_unstable_by_key(|(created, _)| std::cmp::Reverse(*created));
+    for (_, path) in snapshots.into_iter().skip(limit) {
+        let _ = fs::remove_file(path);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -180,12 +316,17 @@ pub fn retain_before(
     let result = change();
     if result.is_err() {
         let _ = fs::remove_file(entry);
-    } else if kind == Kind::Revision {
-        // Once the note is saved, housekeeping errors must never make it appear unsaved.
-        if let Ok(entries) = list(root, kind, note) {
-            for entry in entries.into_iter().skip(MAX_REVISIONS) {
-                let _ = fs::remove_file(entry.path);
+    } else {
+        let limits = retention(root);
+        if kind == Kind::Revision {
+            // Once the note is saved, housekeeping errors must never make it appear unsaved.
+            if let Ok(entries) = list(root, kind, note) {
+                for entry in entries.into_iter().skip(limits.revisions) {
+                    let _ = fs::remove_file(entry.path);
+                }
             }
+        } else if limits.deleted > 0 {
+            prune_deleted(root, limits.deleted);
         }
     }
     result
@@ -390,6 +531,24 @@ impl State {
         Ok(())
     }
 
+    pub fn apply_retention(&mut self, retention: Retention) -> io::Result<()> {
+        crate::sync::settle(self)?;
+        let root = self
+            .workspace
+            .clone()
+            .ok_or_else(|| io::Error::other("No workspace"))?;
+        set_retention(&root, retention)?;
+        self.retention_error = None;
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|panel| panel.kind == Kind::Deleted)
+        {
+            let _ = self.open_history(Kind::Deleted);
+        }
+        Ok(())
+    }
+
     pub fn purge_history(&mut self) -> io::Result<()> {
         let root = self
             .workspace
@@ -547,6 +706,104 @@ mod tests {
                 .preview(dir.path(), Kind::Revision)
                 .unwrap(),
             "2"
+        );
+    }
+
+    #[test]
+    fn configurable_retention_prunes_revisions_and_deleted_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = Path::new("note.md");
+        for n in 0..5 {
+            retain_before(dir.path(), Kind::Revision, note, n.to_string(), || Ok(())).unwrap();
+        }
+        for n in 0..4 {
+            retain_before(
+                dir.path(),
+                Kind::Deleted,
+                Path::new(&format!("removed-{n}.md")),
+                n.to_string(),
+                || Ok(()),
+            )
+            .unwrap();
+        }
+        set_retention(
+            dir.path(),
+            Retention {
+                revisions: 2,
+                deleted: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            retention(dir.path()),
+            Retention {
+                revisions: 2,
+                deleted: 2
+            }
+        );
+        assert_eq!(list(dir.path(), Kind::Revision, note).unwrap().len(), 2);
+        assert_eq!(
+            list(dir.path(), Kind::Deleted, Path::new(""))
+                .unwrap()
+                .len(),
+            2
+        );
+
+        for n in 0..4 {
+            retain_before(
+                dir.path(),
+                Kind::Deleted,
+                Path::new(&format!("later-{n}.md")),
+                n.to_string(),
+                || Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            list(dir.path(), Kind::Deleted, Path::new(""))
+                .unwrap()
+                .len(),
+            2
+        );
+
+        assert!(
+            set_retention(
+                dir.path(),
+                Retention {
+                    revisions: 0,
+                    deleted: 0
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            set_retention(
+                dir.path(),
+                Retention {
+                    revisions: MAX_REVISION_LIMIT + 1,
+                    deleted: 0
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            set_retention(
+                dir.path(),
+                Retention {
+                    revisions: 1,
+                    deleted: MAX_DELETED_LIMIT + 1
+                }
+            )
+            .is_err()
+        );
+        assert!(Retention::parse("x", "0").is_err());
+        assert!(Retention::parse("1", "-1").is_err());
+        assert!(
+            Retention::parse(" 3 ", " 0 ").unwrap()
+                == Retention {
+                    revisions: 3,
+                    deleted: 0
+                }
         );
     }
 }

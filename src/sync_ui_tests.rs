@@ -270,6 +270,41 @@ fn settings_opens_from_button_and_shortcut_without_editing_note() {
     );
 }
 #[test]
+fn settings_retention_saves_and_rejects_invalid_values() {
+    let (dir, mut rt) = runtime(1000.0);
+    rt.update(|s, _| {
+        s.settings_tab = settings::Tab::Privacy;
+        settings::open(s);
+    });
+    rt.frame(0.3);
+    rt.update(|s, tx| {
+        s.retention_revisions = rune::TextEdit::new("3");
+        s.retention_deleted = rune::TextEdit::new("2");
+        tx.scroll_to_bottom_instant("settings-scroll");
+    });
+    rt.frame(0.2);
+    click(&mut rt, "retention-save");
+    assert_eq!(
+        crate::history::retention(dir.path()),
+        crate::history::Retention {
+            revisions: 3,
+            deleted: 2
+        }
+    );
+    assert!(rt.state.retention_error.is_none());
+
+    rt.update(|s, tx| {
+        s.retention_revisions = rune::TextEdit::new("0");
+        tx.scroll_to_bottom_instant("settings-scroll");
+    });
+    rt.frame(0.2);
+    click(&mut rt, "retention-save");
+    assert!(rt.state.retention_error.is_some());
+    assert_eq!(crate::history::retention(dir.path()).revisions, 3);
+    assert_eq!(rt.state.edit.text, "middle");
+}
+
+#[test]
 fn palette_actions_leave_settings_before_opening_a_note_dialog() {
     let (_dir, mut rt) = runtime(1000.0);
     click(&mut rt, "open-settings");

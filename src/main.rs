@@ -1,4 +1,5 @@
 mod attachments;
+mod backup;
 mod capture;
 mod commands;
 mod context;
@@ -104,6 +105,7 @@ fn start_dialog(s: &mut State, mode: &'static str) {
     s.dialog = Some(mode);
     s.dialog_target = None;
     s.cleanup = None;
+    s.restore = None;
     s.context = None;
     s.launcher.open = false;
     s.launcher.query.focused = false;
@@ -115,6 +117,7 @@ fn dismiss_dialog(s: &mut State) {
     s.dialog = None;
     s.dialog_target = None;
     s.cleanup = None;
+    s.restore = None;
     s.input.focused = false;
     live::focus(s);
 }
@@ -147,6 +150,7 @@ fn submit(s: &mut State) {
         Some("Restore deleted note") => s.restore_deleted(&name),
         Some("Clear workspace history") => s.purge_history(),
         Some("Clean unused attachments") => crate::attachments::cleanup(s),
+        Some("Restore workspace backup") => crate::backup::apply(s),
         Some("Rename note") => s.rename_current(&name),
         Some("Delete note") => s.delete_current(),
         Some("Quick open") => match s.find_notes(&name).first() {

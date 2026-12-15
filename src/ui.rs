@@ -678,6 +678,51 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                 ),
         );
     }
+    if mode == "Restore workspace backup" {
+        let plan = s.restore.as_ref();
+        let notes = plan.map_or(0, |p| p.notes.len());
+        let images = plan.map_or(0, |p| p.attachments.len());
+        if plan.is_none() {
+            d = d.child(
+                text("No backup is selected.")
+                    .w_full()
+                    .wrap()
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted),
+            );
+        } else {
+            d = d.child(
+                text(format!(
+                    "Restore {notes} {} and {images} {} from this backup? Notes with the same path are replaced; their previous text stays in Note history. Notes not in the backup stay in the workspace.",
+                    if notes == 1 { "note" } else { "notes" },
+                    if images == 1 { "image" } else { "images" },
+                ))
+                .w_full()
+                .wrap()
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+            );
+        }
+        return d.child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Restore backup")
+                        .variant(ButtonVariant::Neutral)
+                        .disabled(plan.is_none())
+                        .on_press(|s: &mut State| submit(s))
+                        .build(k)
+                        .key("confirm-dialog"),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| super::dismiss_dialog(s))
+                        .build(k)
+                        .key("cancel-dialog"),
+                ),
+        );
+    }
     if mode == "New note from template" {
         match crate::capture::templates(s) {
             Ok(templates) if templates.is_empty() => {
@@ -817,6 +862,8 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
                     "Clear history"
                 } else if mode == "Restore deleted note" {
                     "Restore note"
+                } else if mode == "Restore workspace backup" {
+                    "Restore backup"
                 } else if mode == "Discard unsaved edits" {
                     "Discard edits"
                 } else if mode == "Save a copy" {

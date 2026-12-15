@@ -50,6 +50,10 @@ pub struct State {
     pub sync: crate::sync::Sync,
     pub attachment_preview: crate::attachments::Preview,
     pub cleanup: Option<crate::attachments::Cleanup>,
+    pub restore: Option<crate::backup::Plan>,
+    pub retention_revisions: TextEdit,
+    pub retention_deleted: TextEdit,
+    pub retention_error: Option<String>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -100,6 +104,10 @@ impl State {
     }
     pub fn restore(workspace: Option<PathBuf>, file: Option<PathBuf>) -> Self {
         let workspace = workspace.filter(|p| p.is_dir());
+        let retention = workspace
+            .as_deref()
+            .map(history::retention)
+            .unwrap_or_default();
         let sync = crate::sync::Sync::load(workspace.as_deref());
         let pin_path = workspace.as_deref().and_then(crate::pins::storage);
         let pins = pin_path.as_deref().map(crate::pins::load).transpose();
@@ -135,6 +143,10 @@ impl State {
             sync,
             attachment_preview: crate::attachments::Preview::default(),
             cleanup: None,
+            restore: None,
+            retention_revisions: TextEdit::new(retention.revisions.to_string()),
+            retention_deleted: TextEdit::new(retention.deleted.to_string()),
+            retention_error: None,
         };
         let _ = s.refresh();
         if let Some(file) = file {
