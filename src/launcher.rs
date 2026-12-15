@@ -57,6 +57,7 @@ pub fn open(s: &mut State, scope: Scope) {
     s.context = None;
     s.dialog = None;
     s.dialog_target = None;
+    s.cleanup = None;
     s.input.focused = false;
     s.sync.name_input.focused = false;
     s.sync.pair_input.focused = false;

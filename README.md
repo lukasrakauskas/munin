@@ -26,7 +26,7 @@ Paste a screenshot into an open note or choose **Insert image…** from the laun
 
 Images can be up to 8 MiB and 4096 × 4096 pixels. A workspace can retain up to 256 image copies or 32 MiB of image data. The reading view decodes up to 64 megapixels of images per note. Paired devices running attachment-capable versions exchange referenced images over the same authenticated connection as the notes. Older versions still sync Markdown and show the image's alt text.
 
-Inserting a replacement creates a new copy, unless the same image already exists. Editing or removing the reference leaves the old copy on disk. Remove unused copies from `.munin-attachments/` when you no longer need them. A missing copy can arrive on the next sync from a peer that still has it and shares a note referencing it.
+Inserting a replacement creates a new copy, unless the same image already exists. Editing or removing the reference leaves the old copy on disk. Choose **Clean unused image attachments** in the launcher to move copies that no note references into workspace history; **Clear workspace history** removes them permanently. A missing copy can arrive on the next sync from a peer that still has it and shares a note referencing it.
 
 ## Jump between files and actions
 

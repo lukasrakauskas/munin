@@ -46,6 +46,7 @@ impl Tab {
 pub fn open(s: &mut State) {
     s.settings = true;
     s.dialog = None;
+    s.cleanup = None;
     s.context = None;
     s.launcher.open = false;
     s.launcher.query.focused = false;

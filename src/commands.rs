@@ -37,6 +37,7 @@ pub enum Action {
     Forward,
     Outline,
     Image,
+    CleanAttachments,
     Checkbox,
     Heading1,
     Heading2,
@@ -81,6 +82,7 @@ impl Command {
             | Action::ReplaceWorkspace
             | Action::DailyNote
             | Action::DailyFolder
+            | Action::CleanAttachments
             | Action::TemplateNote => s.workspace.is_some(),
             _ => s.current.is_some(),
         }
@@ -229,6 +231,12 @@ pub fn registry() -> Vec<Command> {
             "headings sections table of contents",
         ),
         (Image, "Insert image…", None, "attach local file screenshot"),
+        (
+            CleanAttachments,
+            "Clean unused image attachments",
+            None,
+            "remove unused images attachments storage cleanup",
+        ),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
         (Heading2, "Heading 2", None, "format section"),
@@ -455,6 +463,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             d.set_selection(start, start + 3);
         }),
         Image => crate::attachments::choose(s, tx),
+        CleanAttachments => crate::attachments::start_cleanup(s),
         DeleteLine => mutate(s, tx, |d| {
             let (a, b) = line(d);
             d.set_selection(a, b);

@@ -103,6 +103,7 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
 fn start_dialog(s: &mut State, mode: &'static str) {
     s.dialog = Some(mode);
     s.dialog_target = None;
+    s.cleanup = None;
     s.context = None;
     s.launcher.open = false;
     s.launcher.query.focused = false;
@@ -113,6 +114,7 @@ fn start_dialog(s: &mut State, mode: &'static str) {
 fn dismiss_dialog(s: &mut State) {
     s.dialog = None;
     s.dialog_target = None;
+    s.cleanup = None;
     s.input.focused = false;
     live::focus(s);
 }
@@ -144,6 +146,7 @@ fn submit(s: &mut State) {
         Some("Discard unsaved edits") => s.discard_checkpoint(),
         Some("Restore deleted note") => s.restore_deleted(&name),
         Some("Clear workspace history") => s.purge_history(),
+        Some("Clean unused attachments") => crate::attachments::cleanup(s),
         Some("Rename note") => s.rename_current(&name),
         Some("Delete note") => s.delete_current(),
         Some("Quick open") => match s.find_notes(&name).first() {

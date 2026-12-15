@@ -579,6 +579,16 @@ fn empty(s: &State, k: &Kit) -> El {
         )
 }
 
+fn bytes_label(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
 fn dialog(s: &State, mode: &str, k: &Kit) -> El {
     let mut d = col()
         .key("note-dialog")
@@ -593,6 +603,81 @@ fn dialog(s: &State, mode: &str, k: &Kit) -> El {
         .fill(k.c.layer_01)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(text(mode).font(k.ty.body_medium).color(k.c.text_base));
+    if mode == "Clean unused attachments" {
+        let cleanup = s.cleanup.as_ref();
+        let count = cleanup.map_or(0, |c| c.files.len());
+        let bytes = cleanup.map_or(0, |c| c.bytes);
+        if count == 0 {
+            d = d.child(
+                text("There are no unused image attachments in this workspace.")
+                    .w_full()
+                    .wrap()
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted),
+            );
+        } else {
+            d = d.child(
+                text(format!(
+                    "Move {count} unused {} ({}) to workspace history? Notes do not reference these images. Clear workspace history permanently removes them.",
+                    if count == 1 { "image" } else { "images" },
+                    bytes_label(bytes)
+                ))
+                .w_full()
+                .wrap()
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+            );
+            let mut list = col().key("cleanup-files").w_full().gap(2.0);
+            for (key, size) in &cleanup.unwrap().files {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            text(key.clone())
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate()
+                                .font(k.ty.mono)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(bytes_label(*size))
+                                .font(k.ty.small)
+                                .color(k.c.text_muted),
+                        ),
+                );
+            }
+            d = d.child(
+                col()
+                    .w_full()
+                    .max_h(120.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(list),
+            );
+        }
+        return d.child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Clean attachments")
+                        .variant(ButtonVariant::Neutral)
+                        .disabled(count == 0)
+                        .on_press(|s: &mut State| submit(s))
+                        .build(k)
+                        .key("confirm-dialog"),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| super::dismiss_dialog(s))
+                        .build(k)
+                        .key("cancel-dialog"),
+                ),
+        );
+    }
     if mode == "New note from template" {
         match crate::capture::templates(s) {
             Ok(templates) if templates.is_empty() => {

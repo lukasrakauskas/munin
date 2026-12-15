@@ -49,6 +49,7 @@ pub struct State {
     pub settings_tab: crate::settings::Tab,
     pub sync: crate::sync::Sync,
     pub attachment_preview: crate::attachments::Preview,
+    pub cleanup: Option<crate::attachments::Cleanup>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -133,6 +134,7 @@ impl State {
             settings_tab: crate::settings::Tab::default(),
             sync,
             attachment_preview: crate::attachments::Preview::default(),
+            cleanup: None,
         };
         let _ = s.refresh();
         if let Some(file) = file {

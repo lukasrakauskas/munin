@@ -139,6 +139,36 @@ fn record(root: &Path, kind: Kind, note: &Path, source: &[u8]) -> io::Result<Pat
     Ok(path)
 }
 
+pub fn archive_attachment(root: &Path, key: &str, bytes: &[u8]) -> io::Result<()> {
+    if !crate::attachments::valid_key(key) {
+        return Err(io::Error::other("Invalid attachment filename"));
+    }
+    let directory = history_root(root, true)?.join("attachments");
+    safe_dir(&directory, true)?;
+    let path = directory.join(key);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
+            return (fs::read(&path)? == bytes)
+                .then_some(())
+                .ok_or_else(|| io::Error::other("Attachment history path is blocked"));
+        }
+        Ok(_) => return Err(io::Error::other("Attachment history path is blocked")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => (fs::read(&path)?
+            == bytes)
+            .then_some(())
+            .ok_or_else(|| io::Error::other("Attachment history path is blocked")),
+        Err(error) => Err(error.error),
+    }
+}
+
 pub fn retain_before(
     root: &Path,
     kind: Kind,
