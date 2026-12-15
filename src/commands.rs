@@ -40,6 +40,7 @@ pub enum Action {
     CleanAttachments,
     ExportBackup,
     RestoreBackup,
+    ResolveSyncConflicts,
     Checkbox,
     Heading1,
     Heading2,
@@ -75,6 +76,7 @@ impl Command {
             Action::Unpin => s.current.as_ref().is_some_and(|path| s.pins.contains(path)),
             Action::Back => s.navigation.can_go(false),
             Action::Forward => s.navigation.can_go(true),
+            Action::ResolveSyncConflicts => !s.sync.conflicts().is_empty(),
             Action::NewNote
             | Action::NewFolder
             | Action::Refresh
@@ -252,6 +254,12 @@ pub fn registry() -> Vec<Command> {
             "Restore workspace backup…",
             None,
             "import restore archive copy notes images",
+        ),
+        (
+            ResolveSyncConflicts,
+            "Review sync conflicts",
+            None,
+            "resolve merge conflict copy",
         ),
         (Checkbox, "Toggle task checkbox", None, "todo list check"),
         (Heading1, "Heading 1", None, "format title"),
@@ -482,6 +490,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         CleanAttachments => crate::attachments::start_cleanup(s),
         ExportBackup => crate::backup::begin_export(s, tx),
         RestoreBackup => crate::backup::begin_restore(s, tx),
+        ResolveSyncConflicts => crate::sync::open_conflict_review(s),
         DeleteLine => mutate(s, tx, |d| {
             let (a, b) = line(d);
             d.set_selection(a, b);

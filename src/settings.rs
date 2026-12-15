@@ -48,6 +48,8 @@ pub fn open(s: &mut State) {
     s.dialog = None;
     s.cleanup = None;
     s.restore = None;
+    s.conflict_selected = None;
+    s.sync.diagnostics_status = None;
     let retention = s
         .workspace
         .as_deref()

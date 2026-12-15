@@ -54,6 +54,7 @@ pub struct State {
     pub retention_revisions: TextEdit,
     pub retention_deleted: TextEdit,
     pub retention_error: Option<String>,
+    pub conflict_selected: Option<String>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -147,6 +148,7 @@ impl State {
             retention_revisions: TextEdit::new(retention.revisions.to_string()),
             retention_deleted: TextEdit::new(retention.deleted.to_string()),
             retention_error: None,
+            conflict_selected: None,
         };
         let _ = s.refresh();
         if let Some(file) = file {

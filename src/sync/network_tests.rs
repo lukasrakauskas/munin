@@ -260,6 +260,7 @@ async fn paired_session_transfers_only_referenced_images_and_the_disk_worker_ins
             edit: None,
             remote,
             images,
+            conflict: None,
         })
         .unwrap()
         .recv_timeout(Duration::from_secs(5))
@@ -277,4 +278,23 @@ async fn paired_session_transfers_only_referenced_images_and_the_disk_worker_ins
     assert!(done.attachment_error.is_none());
     a.close().await;
     b.close().await;
+}
+
+#[test]
+fn sync_error_messages_keep_actionable_guidance_and_raw_detail() {
+    let connect = connect_error().to_string();
+    assert!(connect.contains("Could not connect to this device"));
+    assert!(connect.contains("Sync now"));
+    let handshake = handshake_error("bad hello").to_string();
+    assert!(handshake.contains("bad hello"));
+    assert!(handshake.contains("Sync now"));
+    let exchange = exchange_error("merge conflict").to_string();
+    assert!(exchange.contains("merge conflict"));
+    assert!(exchange.contains("Sync now"));
+    let images = image_error("image too large");
+    assert!(images.contains("Notes synced"));
+    assert!(images.contains("image too large"));
+    assert!(images.contains("Sync now"));
+    assert!(timeout_error().contains("Connection timed out"));
+    assert!(timeout_error().contains("Sync now"));
 }

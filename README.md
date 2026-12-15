@@ -119,9 +119,13 @@ Nearby advertises your device name, public endpoint key and direct IP addresses 
 
 Choose **Create invitation**, then **Copy invitation**. Privately send it to the other device, paste it into the invitation field and choose **Accept invitation**. Long codes stay selectable inside their own scroll area; Copy/Revoke remain outside the selection. Each invitation expires after ten minutes and approves one device. Completing a new nearby pairing revokes any unused invitation that is cleared from the UI.
 
-After pairing, edit offline as usual; paired devices retry automatically when both are available.
+After pairing, edit offline as usual; paired devices retry automatically when both are available. Choose **Sync now** in **Sync & devices** to save the open note, flush local changes and contact every paired device immediately. Sync errors include a suggested action, usually **Sync now**; raw connection details stay in the in-memory diagnostics log instead of the visible message.
 
 No account or hosted document service is required. **Automerge** merges concurrent text edits; **iroh** provides authenticated, end-to-end encrypted QUIC connections with direct links and relay fallback. Settings reports the last successful exchange and individual device errors—not merely whether sync was enabled. Existing notes on both devices are kept; colliding filenames get deterministic `(conflict …)` copies. Concurrent edits survive a concurrent deletion. Renames propagate when removed/added content identifies a unique match; otherwise they become delete/create operations.
+
+Colliding copies appear in a banner and in **Sync & devices**. Choose **Review conflict** (or the **Review sync conflicts** command) to compare both versions. You can use the conflict copy, keep the original and remove the copy, rename the copy, or merge by keeping the original and appending the copy below it with a `---` separator. Resolutions sync like ordinary edits.
+
+To troubleshoot connection problems, choose **Export diagnostics…** in **Sync & devices**. The `munin-diagnostics/1` JSON report includes app and platform versions, workspace and sync counts, and sanitized error contexts. It excludes note text, paths, device IDs, invitation codes, peer names, URLs and IP addresses. Review the file before sharing it.
 
 [General tab](docs/images/settings-general-light.png) · [Privacy tab](docs/images/settings-privacy-dark.png) · [Invitation fallback](docs/images/sync-pairing-dark.png) · [Pairing FX preview](docs/images/pairing-success-rune-fx.png) · [Narrow fallback](docs/images/sync-settings-narrow-light.png)
 

@@ -1,6 +1,7 @@
 //! Workspace-local sync lifecycle and the editor bridge to the network and disk workers.
 #[cfg(test)]
 mod authorization_tests;
+pub(crate) mod diagnostics;
 mod discovery;
 #[cfg(test)]
 mod discovery_tests;
@@ -25,6 +26,7 @@ use crate::{
 pub(crate) use network::Peer;
 use network::{Command, Event, Ticket, Worker};
 pub(crate) use pairing::Request;
+pub(crate) use store::ConflictResolution;
 
 static SUCCESS_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 pub struct Success {
@@ -81,6 +83,8 @@ pub struct Sync {
     pub last_success: Option<Instant>,
     pub pair_input: TextEdit,
     pub name_input: TextEdit,
+    pub diagnostics_status: Option<String>,
+    pub(super) diagnostic_log: Vec<diagnostics::DiagnosticEntry>,
     last_poll: Option<Instant>,
     revision: u64,
 }
@@ -138,6 +142,54 @@ impl Sync {
         self.config
             .as_ref()
             .map(|c| iroh::SecretKey::from_bytes(&c.secret).public().to_string())
+    }
+    pub fn conflicts(&self) -> &[store::Conflict] {
+        self.view
+            .as_ref()
+            .map_or(&[], |view| view.conflicts.as_slice())
+    }
+    pub fn note_text(&self, path: &str) -> Option<&str> {
+        self.view
+            .as_ref()?
+            .notes
+            .get(path)
+            .map(|note| note.text.as_str())
+    }
+    pub fn conflict_suggestion(&self, copy: &str) -> String {
+        let path = Path::new(copy);
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("note.md");
+        let stem = file
+            .strip_suffix(".md")
+            .or_else(|| file.strip_suffix(".MD"))
+            .unwrap_or(file);
+        let base = conflict_base(stem);
+        let base = if base.trim().is_empty() { "note" } else { base };
+        let taken: std::collections::BTreeSet<String> = self
+            .view
+            .as_ref()
+            .map(|view| view.notes.keys().map(|path| path.to_lowercase()).collect())
+            .unwrap_or_default();
+        let prefix = crate::state::path_id(parent);
+        for n in 1..=1000 {
+            let name = if n == 1 {
+                format!("{base} (resolved).md")
+            } else {
+                format!("{base} (resolved {n}).md")
+            };
+            let candidate = if parent.as_os_str().is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if !taken.contains(&candidate.to_lowercase()) {
+                return candidate;
+            }
+        }
+        copy.to_owned()
     }
     fn save_config(&mut self) -> io::Result<()> {
         let root = self
@@ -405,6 +457,9 @@ impl Sync {
                 self.requests.remove(&id);
                 self.accepted_requests.remove(&id);
                 self.pairing = error.is_none();
+                if let Some(error) = &error {
+                    self.log_diagnostic("pairing", error.clone());
+                }
                 if error.is_some() {
                     self.error = error;
                 }
@@ -458,14 +513,20 @@ impl Sync {
             }
             Event::Error(id, error) => {
                 self.pairing = false;
+                let context = if id.is_some() { "peer" } else { "sync" };
+                self.log_diagnostic(context, error.clone());
                 if let Some(id) = id.filter(|id| self.peers().iter().any(|p| p.addr.id == *id)) {
                     self.peer_errors.insert(id.to_string(), error);
                 } else {
                     self.error = Some(error);
                 }
             }
+            Event::Diagnostic { context, detail } => {
+                self.log_diagnostic(context, detail);
+            }
             Event::Fatal(error) => {
                 self.ready = false;
+                self.log_diagnostic("worker", error.clone());
                 self.error = Some(error);
                 self.worker = None;
             }
@@ -475,7 +536,12 @@ impl Sync {
 }
 
 impl Sync {
-    fn request(&mut self, s: &State, explicit: bool) -> io::Result<mpsc::Receiver<Completed>> {
+    fn request(
+        &mut self,
+        s: &State,
+        explicit: bool,
+        conflict: Option<store::ResolveConflict>,
+    ) -> io::Result<mpsc::Receiver<Completed>> {
         let workspace = self.workspace.as_ref().ok_or_else(workspace::stopped)?;
         // A previous request may have committed a branch before a materialization error.
         // Use that branch as the retry baseline, even if the user has since undone the edit.
@@ -497,7 +563,25 @@ impl Sync {
                 .worker
                 .as_ref()
                 .map_or_else(Default::default, Worker::take_images),
+            conflict,
         })
+    }
+
+    fn resolve_conflict(
+        &mut self,
+        s: &mut State,
+        conflict: store::ResolveConflict,
+    ) -> io::Result<()> {
+        if let Some(in_flight) = self.in_flight.take() {
+            let done = in_flight.recv().map_err(|_| workspace::stopped())?;
+            let _ = self.apply(s, done);
+        }
+        self.drain_events()?;
+        let completed = self
+            .request(s, true, Some(conflict))?
+            .recv()
+            .map_err(|_| workspace::stopped())?;
+        self.apply(s, completed)
     }
 
     fn apply(&mut self, s: &mut State, completed: Completed) -> io::Result<()> {
@@ -682,13 +766,81 @@ pub fn flush(s: &mut State) -> io::Result<()> {
         sync.drain_events()?;
         if sync.workspace.is_some() {
             let completed = sync
-                .request(s, true)?
+                .request(s, true, None)?
                 .recv()
                 .map_err(|_| workspace::stopped())?;
             sync.apply(s, completed)?;
         }
         Ok(())
     })
+}
+
+/// Open the conflict review dialog for the first unresolved conflict copy.
+pub fn open_conflict_review(s: &mut State) {
+    let Some(copy) = s
+        .sync
+        .conflicts()
+        .first()
+        .map(|conflict| conflict.copy.clone())
+    else {
+        s.conflict_selected = None;
+        return;
+    };
+    crate::start_dialog(s, "Resolve sync conflict");
+    s.conflict_selected = Some(copy);
+}
+
+/// Flush local changes and ask the network worker to contact paired devices now.
+pub fn sync_now(s: &mut State) -> io::Result<()> {
+    if !s.sync.enabled() {
+        return Err(err("Enable sync first"));
+    }
+    s.sync.peer_errors.clear();
+    s.sync.error = None;
+    let result = flush(s);
+    if result.is_ok() {
+        s.sync.send(Command::SyncNow)?;
+    }
+    s.sync.last_poll = Some(Instant::now());
+    result
+}
+
+/// Resolve one conflict copy and let the disk worker materialize the result.
+pub fn resolve_conflict(
+    s: &mut State,
+    copy: &str,
+    resolution: ConflictResolution,
+) -> io::Result<()> {
+    if !s.sync.enabled() {
+        return Err(err("Enable sync first"));
+    }
+    s.save()?;
+    let result = with_sync(s, |s, sync| {
+        sync.resolve_conflict(
+            s,
+            store::ResolveConflict {
+                copy: copy.to_owned(),
+                resolution,
+            },
+        )
+    });
+    if result.is_ok() && s.conflict_selected.as_deref() == Some(copy) {
+        s.conflict_selected = None;
+    }
+    result
+}
+
+fn conflict_base(stem: &str) -> &str {
+    if let Some(pos) = stem.rfind(" (conflict ") {
+        let suffix = &stem[pos + 11..];
+        if let Some(id) = suffix.strip_suffix(')') {
+            let id = id.split('-').next().unwrap_or(id);
+            if id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return &stem[..pos];
+            }
+        }
+    }
+    stem
 }
 
 fn with_sync(
@@ -727,7 +879,10 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     if elapsed >= POLL_INTERVAL && s.sync.in_flight.is_none() {
         s.sync.last_poll = Some(Instant::now());
         let mut sync = std::mem::take(&mut s.sync);
-        match sync.drain_events().and_then(|()| sync.request(s, false)) {
+        match sync
+            .drain_events()
+            .and_then(|()| sync.request(s, false, None))
+        {
             Ok(receiver) => sync.in_flight = Some(receiver),
             Err(error) => sync.file_error = Some(error.to_string()),
         }
