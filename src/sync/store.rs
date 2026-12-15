@@ -27,6 +27,24 @@ pub struct Note {
     pub id: String,
     pub text: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub original: String,
+    pub copy: String,
+    pub copy_id: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConflictResolution {
+    Rename(String),
+    KeepOriginal,
+    UseCopy,
+    Merge,
+}
+#[derive(Clone, Debug)]
+pub struct ResolveConflict {
+    pub copy: String,
+    pub resolution: ConflictResolution,
+}
 #[derive(Default, Serialize, Deserialize)]
 struct DiskState {
     document: Vec<u8>,
@@ -234,6 +252,62 @@ impl Store {
     }
     pub fn notes(&self) -> io::Result<BTreeMap<String, Note>> {
         notes(&self.doc)
+    }
+    #[cfg(test)]
+    pub fn conflicts(&self) -> io::Result<Vec<Conflict>> {
+        Ok(resolved_notes(&self.doc)?.conflicts)
+    }
+    pub(super) fn resolved(&self) -> io::Result<(BTreeMap<String, Note>, Vec<Conflict>)> {
+        let resolved = resolved_notes(&self.doc)?;
+        Ok((resolved.notes, resolved.conflicts))
+    }
+    pub fn resolve_conflict(&mut self, action: &ResolveConflict) -> io::Result<String> {
+        let resolved = resolved_notes(&self.doc)?;
+        let conflict = resolved
+            .conflicts
+            .iter()
+            .find(|conflict| conflict.copy == action.copy)
+            .cloned()
+            .ok_or_else(|| err("This conflict copy was already resolved or changed"))?;
+        let original = resolved
+            .notes
+            .get(&conflict.original)
+            .ok_or_else(|| err("The original note for this conflict is missing"))?;
+        let copy = resolved
+            .notes
+            .get(&conflict.copy)
+            .ok_or_else(|| err("The conflict copy is missing"))?;
+        let mut candidate = self.doc.clone();
+        match &action.resolution {
+            ConflictResolution::Rename(new_path) => {
+                validate_path(new_path)?;
+                let normalized = new_path.to_lowercase();
+                if resolved
+                    .notes
+                    .keys()
+                    .any(|path| path.to_lowercase() == normalized)
+                {
+                    return Err(err("A note already uses that path; choose another name"));
+                }
+                let obj = object(&candidate, &copy.id)?;
+                candidate
+                    .put(&obj, "path", new_path.as_str())
+                    .map_err(err)?;
+                set_alive(&mut candidate, &obj)?;
+            }
+            ConflictResolution::KeepOriginal => tombstone(&mut candidate, &copy.id)?,
+            ConflictResolution::UseCopy => {
+                edit(&mut candidate, &original.id, &copy.text)?;
+                tombstone(&mut candidate, &copy.id)?;
+            }
+            ConflictResolution::Merge => {
+                let merged = merge_text(&original.text, &copy.text);
+                edit(&mut candidate, &original.id, &merged)?;
+                tombstone(&mut candidate, &copy.id)?;
+            }
+        }
+        self.commit(candidate)?;
+        Ok(conflict.original)
     }
     fn branch(&self) -> io::Result<AutoCommit> {
         if self.base.is_empty() {
@@ -530,6 +604,19 @@ fn object(doc: &AutoCommit, id: &str) -> io::Result<ObjId> {
         _ => Err(err("Invalid synced note record")),
     }
 }
+fn set_alive(doc: &mut AutoCommit, obj: &ObjId) -> io::Result<()> {
+    // Force a causal live-state write even if the previous value was false.
+    // Automerge optimizes identical puts away; that would let a concurrent delete win.
+    doc.delete(obj, "deleted").map_err(err)?;
+    doc.put(obj, "deleted", false).map_err(err)?;
+    Ok(())
+}
+fn tombstone(doc: &mut AutoCommit, id: &str) -> io::Result<()> {
+    let obj = object(doc, id)?;
+    doc.delete(&obj, "deleted").map_err(err)?;
+    doc.put(&obj, "deleted", true).map_err(err)?;
+    Ok(())
+}
 fn edit(doc: &mut AutoCommit, id: &str, value: &str) -> io::Result<()> {
     if value.len() > MAX_NOTE {
         return Err(err("Note exceeds the 8 MiB sync limit"));
@@ -540,11 +627,28 @@ fn edit(doc: &mut AutoCommit, id: &str, value: &str) -> io::Result<()> {
         .map_err(err)?
         .ok_or_else(|| err("Missing note text"))?;
     doc.update_text(&txt, value).map_err(err)?;
-    // Force a causal live-state write even if the previous value was false.
-    // Automerge optimizes identical puts away; that would let a concurrent delete win.
-    doc.delete(&obj, "deleted").map_err(err)?;
-    doc.put(&obj, "deleted", false).map_err(err)?;
-    Ok(())
+    set_alive(doc, &obj)
+}
+fn merge_text(original: &str, copy: &str) -> String {
+    if original.trim().is_empty() {
+        return copy.to_owned();
+    }
+    if copy.trim().is_empty() {
+        return original.to_owned();
+    }
+    let newline = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut merged = original.trim_end_matches(['\r', '\n']).to_owned();
+    merged.push_str(newline);
+    merged.push_str(newline);
+    merged.push_str("---");
+    merged.push_str(newline);
+    merged.push_str(newline);
+    merged.push_str(copy.trim_start_matches(['\r', '\n']));
+    merged
 }
 fn string(doc: &AutoCommit, obj: &ObjId, key: &str) -> io::Result<String> {
     match doc.get(obj, key).map_err(err)? {
@@ -558,7 +662,11 @@ fn string(doc: &AutoCommit, obj: &ObjId, key: &str) -> io::Result<String> {
 pub(super) fn document_notes(doc: &AutoCommit) -> io::Result<BTreeMap<String, Note>> {
     notes(doc)
 }
-fn notes(doc: &AutoCommit) -> io::Result<BTreeMap<String, Note>> {
+struct ResolvedNotes {
+    notes: BTreeMap<String, Note>,
+    conflicts: Vec<Conflict>,
+}
+fn resolved_notes(doc: &AutoCommit) -> io::Result<ResolvedNotes> {
     let mut result = BTreeMap::new();
     let mut total = 0;
     let keys: Vec<_> = doc.keys(ROOT).collect();
@@ -596,9 +704,11 @@ fn notes(doc: &AutoCommit) -> io::Result<BTreeMap<String, Note>> {
         reserved.insert(path.to_lowercase());
         records.push((path, Note { id, text }));
     }
-    let mut used = BTreeSet::new();
+    let mut assigned: BTreeMap<String, String> = BTreeMap::new();
+    let mut conflicts = Vec::new();
     for (mut path, note) in records {
-        if !used.insert(path.to_lowercase()) {
+        let lower = path.to_lowercase();
+        if let Some(original) = assigned.get(&lower).cloned() {
             let p = Path::new(&path);
             let stem = p.file_stem().unwrap().to_str().unwrap();
             let parent = p.parent().unwrap();
@@ -615,16 +725,30 @@ fn notes(doc: &AutoCommit) -> io::Result<BTreeMap<String, Note>> {
                     .to_str()
                     .unwrap()
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                if !reserved.contains(&candidate.to_lowercase())
-                    && used.insert(candidate.to_lowercase())
+                let candidate_lower = candidate.to_lowercase();
+                if !reserved.contains(&candidate_lower) && !assigned.contains_key(&candidate_lower)
                 {
                     path = candidate;
+                    assigned.insert(candidate_lower, path.clone());
+                    conflicts.push(Conflict {
+                        original,
+                        copy: path.clone(),
+                        copy_id: note.id.clone(),
+                    });
                     break;
                 }
                 n += 1;
             }
+        } else {
+            assigned.insert(lower, path.clone());
         }
         result.insert(path, note);
     }
-    Ok(result)
+    Ok(ResolvedNotes {
+        notes: result,
+        conflicts,
+    })
+}
+fn notes(doc: &AutoCommit) -> io::Result<BTreeMap<String, Note>> {
+    Ok(resolved_notes(doc)?.notes)
 }

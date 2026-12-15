@@ -21,7 +21,7 @@ pub fn view(s: &State, k: &Kit) -> El {
     if panel.entries.is_empty() {
         list = list.child(
             text(if deleted {
-                "No recently deleted notes."
+                "No recently deleted notes or folders."
             } else {
                 "No earlier versions."
             })
@@ -31,7 +31,13 @@ pub fn view(s: &State, k: &Kit) -> El {
     }
     for (index, entry) in panel.entries.iter().enumerate() {
         let title = if deleted {
-            format!("{} · {}", crate::state::path_id(entry.note()), entry.date())
+            let suffix = if entry.is_folder() { "/" } else { "" };
+            format!(
+                "{}{} · {}",
+                crate::state::path_id(entry.note()),
+                suffix,
+                entry.date()
+            )
         } else {
             entry.date()
         };
@@ -79,13 +85,23 @@ pub fn view(s: &State, k: &Kit) -> El {
                         .key("close-history"),
                 ),
         )
-        .child(
+        .child({
+            let retention = s
+                .workspace
+                .as_deref()
+                .map(crate::history::retention)
+                .unwrap_or_default();
+            let deleted = if retention.deleted == 0 {
+                "Deleted notes stay here until restored or cleared."
+            } else {
+                "The oldest deleted-note copies are removed beyond the configured limit."
+            };
             text(format!(
-                "Munin keeps the latest {} revisions per note path on this device. Deleted notes stay here until restored or cleared. Device sync data and history on other devices have their own retention.",
-                crate::history::MAX_REVISIONS
+                "Munin keeps the latest {} revisions per note path on this device. {deleted} Device sync data and history on other devices have their own retention.",
+                retention.revisions
             ))
-                .w_full().wrap().font(k.ty.ui).color(k.c.text_muted),
-        )
+            .w_full().wrap().font(k.ty.ui).color(k.c.text_muted)
+        })
         .child(
             Button::new(if deleted { "Open note history" } else { "Recently deleted" })
                 .variant(ButtonVariant::Ghost)
@@ -96,57 +112,72 @@ pub fn view(s: &State, k: &Kit) -> El {
         )
         .child(list);
     if let Some((_, preview)) = &panel.selected {
-        content = content
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        Button::new("Copy text")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press_tx(|s: &mut State, tx| {
-                                if let Some((_, text)) =
-                                    s.history.as_ref().and_then(|p| p.selected.as_ref())
-                                {
-                                    tx.copy(text.clone());
-                                }
-                            })
-                            .build(k)
-                            .key("copy-history-text"),
-                    )
-                    .child(
-                        Button::new(if deleted {
-                            "Restore note…"
-                        } else {
-                            "Restore revision"
-                        })
-                        .on_press(move |s: &mut State| {
-                            if deleted {
-                                match s.deleted_restore_path() {
-                                    Ok(path) => {
-                                        start_dialog(s, "Restore deleted note");
-                                        s.input = rune::TextEdit::new(path);
-                                        s.input.focused = true;
-                                        s.input.anchor = 0;
-                                    }
-                                    Err(e) => s.error = Some(e.to_string()),
-                                }
-                            } else {
-                                let result = s.restore_revision();
-                                report(s, result);
-                            }
-                        })
-                        .build(k)
-                        .key("restore-history-entry"),
-                    ),
-            )
-            .child(
-                text(preview.clone())
-                    .key("history-preview")
-                    .w_full()
-                    .wrap_anywhere()
-                    .font(k.ty.ui)
-                    .color(k.c.text_base),
+        let selected_folder = deleted
+            && panel
+                .selected
+                .as_ref()
+                .and_then(|(index, _)| panel.entries.get(*index))
+                .is_some_and(crate::history::Entry::is_folder);
+        let mut actions = row().gap(8.0);
+        if !selected_folder {
+            actions = actions.child(
+                Button::new("Copy text")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press_tx(|s: &mut State, tx| {
+                        if let Some((_, text)) =
+                            s.history.as_ref().and_then(|p| p.selected.as_ref())
+                        {
+                            tx.copy(text.clone());
+                        }
+                    })
+                    .build(k)
+                    .key("copy-history-text"),
             );
+        }
+        actions = actions.child(
+            Button::new(if deleted {
+                if selected_folder {
+                    "Restore folder…"
+                } else {
+                    "Restore note…"
+                }
+            } else {
+                "Restore revision"
+            })
+            .on_press(move |s: &mut State| {
+                if deleted {
+                    match s.deleted_restore_path() {
+                        Ok(path) => {
+                            start_dialog(
+                                s,
+                                if selected_folder {
+                                    "Restore deleted folder"
+                                } else {
+                                    "Restore deleted note"
+                                },
+                            );
+                            s.input = rune::TextEdit::new(path);
+                            s.input.focused = true;
+                            s.input.anchor = 0;
+                        }
+                        Err(e) => s.error = Some(e.to_string()),
+                    }
+                } else {
+                    let result = s.restore_revision();
+                    report(s, result);
+                }
+            })
+            .build(k)
+            .key("restore-history-entry"),
+        );
+        content = content.child(actions).child(
+            text(preview.clone())
+                .key("history-preview")
+                .w_full()
+                .wrap_anywhere()
+                .font(k.ty.ui)
+                .color(k.c.text_base),
+        );
     }
     content.child(
         Button::new("Clear workspace history…")

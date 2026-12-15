@@ -26,7 +26,7 @@ Paste a screenshot into an open note or choose **Insert image…** from the laun
 
 Images can be up to 8 MiB and 4096 × 4096 pixels. A workspace can retain up to 256 image copies or 32 MiB of image data. The reading view decodes up to 64 megapixels of images per note. Paired devices running attachment-capable versions exchange referenced images over the same authenticated connection as the notes. Older versions still sync Markdown and show the image's alt text.
 
-Inserting a replacement creates a new copy, unless the same image already exists. Editing or removing the reference leaves the old copy on disk. Remove unused copies from `.munin-attachments/` when you no longer need them. A missing copy can arrive on the next sync from a peer that still has it and shares a note referencing it.
+Inserting a replacement creates a new copy, unless the same image already exists. Editing or removing the reference leaves the old copy on disk. Choose **Clean unused image attachments** in the launcher to move copies that no note references into workspace history; **Clear workspace history** removes them permanently. A missing copy can arrive on the next sync from a peer that still has it and shares a note referencing it.
 
 ## Jump between files and actions
 
@@ -50,7 +50,7 @@ Save editable Markdown templates in the workspace's `Templates` folder. Choose *
 
 ## Note links
 
-Choose **Insert link to note** in the launcher to search workspace notes and insert a standard relative Markdown link. Links can include a heading fragment such as `#quick-start`. Choose **Backlinks** to open notes that link to the current path. Relative links use the paths in the Markdown source, so after a rename or move you may need to update affected links.
+Choose **Insert link to note** in the launcher to search workspace notes and insert a standard relative Markdown link. Links can include a heading fragment such as `#quick-start`. Choose **Backlinks** to open notes that link to the current path. When a note or folder is renamed, Munin updates affected relative links across the workspace and keeps the previous note text in **Note history**.
 
 Use **Back** and **Forward** in the launcher or Ctrl/Cmd+Alt+Left/Right to return to an earlier reading position. **Note outline** lists the current headings by level and jumps to the heading you select.
 
@@ -90,13 +90,15 @@ Choose a palette in **Settings → General → Appearance**. Changes apply immed
 
 ## Workspace and safety
 
-Right-click the sidebar or its entries for file/folder/workspace actions. Context actions target the clicked entry, not whichever note is active. Folder deletion is confirmation-gated and **empty-only**, including hidden non-Markdown files. The sidebar reserves native traffic-light space on macOS; hiding it moves header controls clear of the buttons, and fullscreen reclaims the space.
+Right-click the sidebar or its entries for file/folder/workspace actions. Context actions target the clicked entry, not whichever note is active. Folder deletion is confirmation-gated: Munin moves the whole folder tree, including non-Markdown files, to **Recently deleted** as one recoverable entry. Restoring a folder brings back its nested folders and files; if the original path is occupied, Munin suggests a ` (restored)` path. The sidebar reserves native traffic-light space on macOS; hiding it moves header controls clear of the buttons, and fullscreen reclaims the space.
 
 Changes save after a pause and before switching files. Munin checkpoints unsaved edits locally and offers to restore or discard them after an interruption. If the original file changed or disappeared, use **Review disk changes** and **Save a copy** to keep working. Workspace, current note and appearance are remembered. Launcher recents are session-local and update when notes are renamed.
 
-Open **Note history** from the launcher to preview, copy, or restore earlier Markdown. **Recently deleted** lets you restore deleted notes to their original paths or choose new paths. Restored notes and revisions sync like ordinary changes when device sync is on.
+Open **Note history** from the launcher to preview, copy, or restore earlier Markdown. **Recently deleted** lets you restore deleted notes and folders to their original paths or choose new paths. Restored notes, folders, and revisions sync like ordinary changes when device sync is on.
 
-On each device, Munin keeps the latest 25 saved revisions per note path. Deleted-note copies stay until restored or cleared. Use **Clear workspace history** to permanently remove these copies from this device. Sync's merge history and other devices' local copies are stored separately.
+On each device, Munin keeps the latest 25 saved revisions per note path by default. In **Settings → Privacy**, you can keep from 1 to 500 revisions per note and choose how many deleted notes and folders to keep (0 keeps all, up to 10,000). Deleted copies stay until restored, pruned by the configured limit, or cleared. Use **Clear workspace history** to permanently remove saved revisions, deleted-note and folder copies, and archived unused attachments from this device; this also removes history the workspace had retained. Sync's merge history, device pairing, and other devices' local copies are stored separately.
+
+Use **Settings → General → Backup & restore**, or the launcher actions **Export workspace backup…** and **Restore workspace backup…**, to save or restore a portable `.munin-backup` archive. The archive contains Markdown notes and image attachments and has integrity checks. It excludes `.munin-sync` private state, so pairing and sync history stay local. Restore keeps notes that are not in the backup, replaces notes with matching paths, and keeps the previous text in **Note history**. A workspace backup is not a substitute for pairing when you want to move sync metadata to another device.
 
 ## Your notes, on your devices
 
@@ -117,9 +119,13 @@ Nearby advertises your device name, public endpoint key and direct IP addresses 
 
 Choose **Create invitation**, then **Copy invitation**. Privately send it to the other device, paste it into the invitation field and choose **Accept invitation**. Long codes stay selectable inside their own scroll area; Copy/Revoke remain outside the selection. Each invitation expires after ten minutes and approves one device. Completing a new nearby pairing revokes any unused invitation that is cleared from the UI.
 
-After pairing, edit offline as usual; paired devices retry automatically when both are available.
+After pairing, edit offline as usual; paired devices retry automatically when both are available. Choose **Sync now** in **Sync & devices** to save the open note, flush local changes and contact every paired device immediately. Sync errors include a suggested action, usually **Sync now**; raw connection details stay in the in-memory diagnostics log instead of the visible message.
 
 No account or hosted document service is required. **Automerge** merges concurrent text edits; **iroh** provides authenticated, end-to-end encrypted QUIC connections with direct links and relay fallback. Settings reports the last successful exchange and individual device errors—not merely whether sync was enabled. Existing notes on both devices are kept; colliding filenames get deterministic `(conflict …)` copies. Concurrent edits survive a concurrent deletion. Renames propagate when removed/added content identifies a unique match; otherwise they become delete/create operations.
+
+Colliding copies appear in a banner and in **Sync & devices**. Choose **Review conflict** (or the **Review sync conflicts** command) to compare both versions. You can use the conflict copy, keep the original and remove the copy, rename the copy, or merge by keeping the original and appending the copy below it with a `---` separator. Resolutions sync like ordinary edits.
+
+To troubleshoot connection problems, choose **Export diagnostics…** in **Sync & devices**. The `munin-diagnostics/1` JSON report includes app and platform versions, workspace and sync counts, and sanitized error contexts. It excludes note text, paths, device IDs, invitation codes, peer names, URLs and IP addresses. Review the file before sharing it.
 
 [General tab](docs/images/settings-general-light.png) · [Privacy tab](docs/images/settings-privacy-dark.png) · [Invitation fallback](docs/images/sync-pairing-dark.png) · [Pairing FX preview](docs/images/pairing-success-rune-fx.png) · [Narrow fallback](docs/images/sync-settings-narrow-light.png)
 
@@ -131,7 +137,7 @@ No account or hosted document service is required. **Automerge** merges concurre
 - **Remove** revokes that endpoint's access on this device and closes existing sessions. It does not erase copies already received or revoke access through other trusted devices; remove a lost device everywhere.
 - iroh's default public relays and address discovery can observe connection metadata. Relays cannot read note contents. Notes, private keys and CRDT history are **not encrypted at rest**.
 - Private local state lives in `.munin-sync/`, excluded from the browser and sync. **Never copy that directory to a different device**; pair it instead. On Unix the directory is owner-only and newly created metadata files are private. Only one Munin process can sync a given workspace.
-- This is sync, **not a backup**: deletions propagate and history can include deleted text. Back up your workspace separately. If metadata is damaged, pause sync, close Munin and back up the Markdown files **and** `.munin-sync` before repairing/restoring it. Resetting metadata creates a new identity/history and requires re-pairing; do not reset one peer casually.
+- This is sync, **not a backup**: deletions propagate and history can include deleted text. Use **Export workspace backup** for notes and images. If metadata is damaged, pause sync, close Munin and back up the Markdown files **and** `.munin-sync` before repairing/restoring it. Restoring a workspace backup does not restore sync metadata. Resetting metadata creates a new identity/history and requires re-pairing; do not reset one peer casually.
 - Sync covers Markdown and referenced Munin image attachments. Empty folders, symlinks and nonportable paths stay local. Markdown limits: 8 MiB per note, 32 MiB total note text / saved sync history, 10,000 note records including tombstones, and 64 approved devices. Over-limit or unsafe inputs show errors rather than being silently skipped.
 - Incoming changes preserve buffered edits, but reset the current note's stale undo history when its source changes remotely. Both apps must run at overlapping times; sync does not continue after closing Munin.
 

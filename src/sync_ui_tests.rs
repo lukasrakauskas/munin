@@ -27,6 +27,29 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     rt.frame(0.3);
 }
+fn scroll_click(rt: &mut Runtime<State>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    rt.frame(0.2);
+    click(rt, key);
+}
+fn create_conflict(rt: &mut Runtime<State>) -> sync::store::Conflict {
+    rt.update(|s, _| {
+        s.sync.set_enabled(true).unwrap();
+        s.sync.worker = None;
+        sync::capture(s);
+    });
+    let remote_dir = tempfile::tempdir().unwrap();
+    fs::write(remote_dir.path().join("note.md"), "remote version").unwrap();
+    let mut remote = sync::store::Store::open(remote_dir.path()).unwrap();
+    remote.scan().unwrap();
+    remote.merge(rt.state.sync.snapshot()).unwrap();
+    let snapshot = remote.snapshot();
+    rt.state.sync.pending.push(snapshot);
+    rt.state.save().unwrap();
+    let conflicts = rt.state.sync.conflicts();
+    assert_eq!(conflicts.len(), 1);
+    conflicts[0].clone()
+}
 #[test]
 fn long_invitation_selection_is_clipped_and_copy_and_revoke_remain_usable() {
     for width in [430.0, 1000.0] {
@@ -270,6 +293,41 @@ fn settings_opens_from_button_and_shortcut_without_editing_note() {
     );
 }
 #[test]
+fn settings_retention_saves_and_rejects_invalid_values() {
+    let (dir, mut rt) = runtime(1000.0);
+    rt.update(|s, _| {
+        s.settings_tab = settings::Tab::Privacy;
+        settings::open(s);
+    });
+    rt.frame(0.3);
+    rt.update(|s, tx| {
+        s.retention_revisions = rune::TextEdit::new("3");
+        s.retention_deleted = rune::TextEdit::new("2");
+        tx.scroll_to_bottom_instant("settings-scroll");
+    });
+    rt.frame(0.2);
+    click(&mut rt, "retention-save");
+    assert_eq!(
+        crate::history::retention(dir.path()),
+        crate::history::Retention {
+            revisions: 3,
+            deleted: 2
+        }
+    );
+    assert!(rt.state.retention_error.is_none());
+
+    rt.update(|s, tx| {
+        s.retention_revisions = rune::TextEdit::new("0");
+        tx.scroll_to_bottom_instant("settings-scroll");
+    });
+    rt.frame(0.2);
+    click(&mut rt, "retention-save");
+    assert!(rt.state.retention_error.is_some());
+    assert_eq!(crate::history::retention(dir.path()).revisions, 3);
+    assert_eq!(rt.state.edit.text, "middle");
+}
+
+#[test]
 fn palette_actions_leave_settings_before_opening_a_note_dialog() {
     let (_dir, mut rt) = runtime(1000.0);
     click(&mut rt, "open-settings");
@@ -453,4 +511,99 @@ fn settings_enable_and_pause_keep_plain_files_and_exclude_private_metadata() {
         fs::read_to_string(dir.path().join("note.md")).unwrap(),
         "middle"
     );
+}
+
+#[test]
+fn sync_conflict_banner_reviews_and_merges_both_versions() {
+    let (dir, mut rt) = runtime(1000.0);
+    let conflict = create_conflict(&mut rt);
+    rt.frame(0.3);
+    assert!(rt.find("review-sync-conflicts").is_some());
+    let original_text = rt
+        .state
+        .sync
+        .note_text(&conflict.original)
+        .unwrap()
+        .to_owned();
+    let copy_text = rt.state.sync.note_text(&conflict.copy).unwrap().to_owned();
+    assert_ne!(original_text, copy_text);
+    scroll_click(&mut rt, "review-sync-conflicts");
+    assert_eq!(rt.state.dialog, Some("Resolve sync conflict"));
+    assert_eq!(
+        rt.state.conflict_selected.as_deref(),
+        Some(conflict.copy.as_str())
+    );
+    assert!(rt.find("conflict-original-preview").is_some());
+    assert!(rt.find("conflict-copy-preview").is_some());
+    scroll_click(&mut rt, "conflict-merge");
+    rt.frame(0.2);
+    assert_eq!(rt.state.dialog, None);
+    assert!(rt.state.sync.conflicts().is_empty());
+    let merged = fs::read_to_string(dir.path().join(&conflict.original)).unwrap();
+    assert!(merged.contains(&original_text));
+    assert!(merged.contains(&copy_text));
+    assert!(merged.contains("---"));
+    assert!(!dir.path().join(&conflict.copy).exists());
+}
+
+#[test]
+fn settings_conflict_review_opens_rename_dialog_and_renames_copy() {
+    let (dir, mut rt) = runtime(1000.0);
+    let conflict = create_conflict(&mut rt);
+    rt.frame(0.3);
+    let original_text = rt
+        .state
+        .sync
+        .note_text(&conflict.original)
+        .unwrap()
+        .to_owned();
+    let copy_text = rt.state.sync.note_text(&conflict.copy).unwrap().to_owned();
+    click(&mut rt, "open-settings");
+    scroll_click(&mut rt, "sync-review-conflicts");
+    assert!(!rt.state.settings);
+    assert_eq!(rt.state.dialog, Some("Resolve sync conflict"));
+    scroll_click(&mut rt, "conflict-rename");
+    assert_eq!(rt.state.dialog, Some("Rename conflict copy"));
+    assert_eq!(rt.state.input.text, "note (resolved).md");
+    scroll_click(&mut rt, "confirm-dialog");
+    rt.frame(0.2);
+    assert_eq!(rt.state.dialog, None);
+    assert!(rt.state.sync.conflicts().is_empty());
+    assert_eq!(
+        fs::read_to_string(dir.path().join(&conflict.original)).unwrap(),
+        original_text
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("note (resolved).md")).unwrap(),
+        copy_text
+    );
+    assert!(!dir.path().join(&conflict.copy).exists());
+}
+
+#[test]
+fn sync_now_button_is_available_and_diagnostics_export_writes_safe_json() {
+    let (dir, mut rt) = runtime(1000.0);
+    click(&mut rt, "open-settings");
+    click(&mut rt, "sync-toggle");
+    assert!(rt.state.sync.enabled(), "{:?}", rt.state.sync.error);
+    click(&mut rt, "sync-now");
+    assert!(rt.state.sync.error.is_none(), "{:?}", rt.state.sync.error);
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+    rt.frame(0.2);
+    let destination = dir.path().join("diagnostics.json");
+    click(&mut rt, "sync-export-diagnostics");
+    rt.resolve_file_dialog(Some(destination.clone())).unwrap();
+    rt.frame(0.2);
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.sync.diagnostics_status.as_deref(),
+        Some("Diagnostics saved.")
+    );
+    let bytes = fs::read(&destination).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(report["schema"], sync::diagnostics::SCHEMA);
+    assert_eq!(report["workspace"]["notes"], 1);
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("middle"));
+    assert!(!text.contains(&dir.path().display().to_string()));
 }

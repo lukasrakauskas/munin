@@ -1,5 +1,5 @@
 //! Owns the sync store and serializes disk, editor, and remote changes off the UI thread.
-use super::store::{Note, Store, err};
+use super::store::{Conflict, Note, ResolveConflict, Store, err};
 use crate::attachments::{self, Images};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
@@ -20,6 +20,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub(super) struct View {
     pub notes: Arc<BTreeMap<String, Note>>,
+    pub conflicts: Arc<Vec<Conflict>>,
     pub images: Arc<Images>,
     pub snapshot: Arc<[u8]>,
     heads: Vec<automerge::ChangeHash>,
@@ -27,8 +28,10 @@ pub(super) struct View {
 
 impl View {
     fn read(store: &mut Store, images: Arc<Images>) -> io::Result<Arc<Self>> {
+        let (notes, conflicts) = store.resolved()?;
         Ok(Arc::new(Self {
-            notes: Arc::new(store.notes()?),
+            notes: Arc::new(notes),
+            conflicts: Arc::new(conflicts),
             images,
             snapshot: store.snapshot().into(),
             heads: store.heads(),
@@ -55,6 +58,7 @@ pub(super) struct Reconcile {
     pub edit: Option<BufferEdit>,
     pub remote: Vec<Vec<u8>>,
     pub images: Images,
+    pub conflict: Option<ResolveConflict>,
 }
 
 pub(super) struct Completed {
@@ -108,7 +112,11 @@ impl Workspace {
                 pending.extend(input.remote);
                 let audit = last_audit.elapsed() >= AUDIT_INTERVAL;
                 let notified = changed.swap(false, Ordering::AcqRel);
-                let force = audit || retry || input.edit.is_some() || !pending.is_empty();
+                let force = audit
+                    || retry
+                    || input.edit.is_some()
+                    || input.conflict.is_some()
+                    || !pending.is_empty();
                 let result = if force || notified || watcher.is_none() || input.explicit {
                     (|| {
                         let disk_changed = store.scan_cached(audit || retry)?;
@@ -127,6 +135,9 @@ impl Workspace {
                             while let Some(bytes) = pending.front() {
                                 store.merge(bytes)?;
                                 pending.pop_front();
+                            }
+                            if let Some(action) = &input.conflict {
+                                store.resolve_conflict(action)?;
                             }
                             store.materialize_cached()?;
                             if view.heads != store.heads() {

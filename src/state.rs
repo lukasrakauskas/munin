@@ -49,6 +49,12 @@ pub struct State {
     pub settings_tab: crate::settings::Tab,
     pub sync: crate::sync::Sync,
     pub attachment_preview: crate::attachments::Preview,
+    pub cleanup: Option<crate::attachments::Cleanup>,
+    pub restore: Option<crate::backup::Plan>,
+    pub retention_revisions: TextEdit,
+    pub retention_deleted: TextEdit,
+    pub retention_error: Option<String>,
+    pub conflict_selected: Option<String>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -99,6 +105,10 @@ impl State {
     }
     pub fn restore(workspace: Option<PathBuf>, file: Option<PathBuf>) -> Self {
         let workspace = workspace.filter(|p| p.is_dir());
+        let retention = workspace
+            .as_deref()
+            .map(history::retention)
+            .unwrap_or_default();
         let sync = crate::sync::Sync::load(workspace.as_deref());
         let pin_path = workspace.as_deref().and_then(crate::pins::storage);
         let pins = pin_path.as_deref().map(crate::pins::load).transpose();
@@ -133,6 +143,12 @@ impl State {
             settings_tab: crate::settings::Tab::default(),
             sync,
             attachment_preview: crate::attachments::Preview::default(),
+            cleanup: None,
+            restore: None,
+            retention_revisions: TextEdit::new(retention.revisions.to_string()),
+            retention_deleted: TextEdit::new(retention.deleted.to_string()),
+            retention_error: None,
+            conflict_selected: None,
         };
         let _ = s.refresh();
         if let Some(file) = file {
@@ -256,6 +272,9 @@ impl State {
     }
     pub fn rename_entry(&mut self, entry: &Path, name: &str) -> io::Result<()> {
         crate::sync::settle(self)?;
+        if self.edit.text != self.saved {
+            self.save()?;
+        }
         let source = self.checked_entry(entry)?;
         if name.is_empty()
             || Path::new(name).components().count() != 1
@@ -306,12 +325,42 @@ impl State {
         self.navigation.rename(entry, &relative);
         if let Some(suffix) = affected {
             self.current = Some(if suffix.as_os_str().is_empty() {
-                relative
+                relative.clone()
             } else {
                 relative.join(suffix)
             });
         }
-        self.refresh().and(pins)
+        let links = self.rewrite_links_for_move(entry, &relative);
+        let refreshed = self.refresh().and(pins);
+        links.and(refreshed)
+    }
+    fn rewrite_links_for_move(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let root = self
+            .workspace
+            .as_ref()
+            .ok_or_else(|| io::Error::other("No workspace"))?;
+        crate::links::rewrite_workspace_links(root, from, to)?;
+        let Some(current) = self.current.clone() else {
+            return Ok(());
+        };
+        let text = crate::fs::read_markdown(root, &current)?;
+        if text == self.saved && text == self.edit.text {
+            return Ok(());
+        }
+        let boundary = |mut byte: usize| {
+            byte = byte.min(text.len());
+            while !text.is_char_boundary(byte) {
+                byte -= 1;
+            }
+            byte
+        };
+        let anchor = boundary(self.edit.anchor);
+        let focus = boundary(self.edit.focus);
+        self.edit.text = text.clone();
+        self.edit.set_selection(anchor, focus);
+        self.saved = text;
+        self.live = crate::live::LiveEditor::default();
+        Ok(())
     }
     pub fn delete_entry(&mut self, entry: &Path) -> io::Result<()> {
         crate::sync::settle(self)?;
@@ -320,8 +369,26 @@ impl State {
             return self.delete_current();
         }
         if full.is_dir() {
-            // Never recursively remove a folder, including non-Markdown files hidden by the tree.
-            std::fs::remove_dir(full)?;
+            let contained_current = self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.starts_with(entry));
+            if contained_current {
+                self.save()?;
+            }
+            let full = self.checked_entry(entry)?;
+            let root = self
+                .workspace
+                .as_ref()
+                .ok_or_else(|| io::Error::other("No workspace"))?;
+            history::archive_folder(root, entry, &full)?;
+            if contained_current {
+                self.history = None;
+                self.current = None;
+                self.edit = TextEdit::new("");
+                self.live = crate::live::LiveEditor::default();
+                self.saved.clear();
+            }
         } else {
             let bytes = std::fs::read(&full)?;
             self.remove_note(entry, &full, &bytes)?;
@@ -349,8 +416,10 @@ impl State {
         }
         let pins = self.rename_pins(&current, &rel);
         self.navigation.rename(&current, &rel);
-        self.current = Some(rel);
-        self.refresh().and(pins)
+        self.current = Some(rel.clone());
+        let links = self.rewrite_links_for_move(&current, &rel);
+        let refreshed = self.refresh().and(pins);
+        links.and(refreshed)
     }
     pub fn delete_current(&mut self) -> io::Result<()> {
         self.save()?;
@@ -675,6 +744,65 @@ mod tests {
         assert!(s.files.selected().any(|id| id == "folder/renamed.md"));
         s.delete_current().unwrap();
         assert!(!p.join("folder/renamed.md").exists());
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn renames_update_incoming_and_outgoing_links_and_keep_history() {
+        let p = root();
+        fs::create_dir(p.join("folder")).unwrap();
+        fs::write(
+            p.join("home.md"),
+            "[Target](folder/target.md#quick-start) and [Web](https://example.com/a.md)\n",
+        )
+        .unwrap();
+        fs::write(p.join("folder/target.md"), "# Target\n[Home](../home.md)\n").unwrap();
+        let mut s = State::restore(Some(p.clone()), Some("home.md".into()));
+        s.rename_entry(Path::new("folder/target.md"), "renamed.md")
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("home.md")).unwrap(),
+            "[Target](folder/renamed.md#quick-start) and [Web](https://example.com/a.md)\n"
+        );
+        assert_eq!(
+            fs::read_to_string(p.join("folder/renamed.md")).unwrap(),
+            "# Target\n[Home](../home.md)\n"
+        );
+        assert!(p.join("folder/renamed.md").exists());
+        assert!(!p.join("folder/target.md").exists());
+
+        fs::write(
+            p.join("home.md"),
+            "[Target](folder/renamed.md#quick-start)\n",
+        )
+        .unwrap();
+        s.rename_entry(Path::new("folder"), "notes").unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("home.md")).unwrap(),
+            "[Target](notes/renamed.md#quick-start)\n"
+        );
+        assert_eq!(
+            fs::read_to_string(p.join("notes/renamed.md")).unwrap(),
+            "# Target\n[Home](../home.md)\n"
+        );
+        s.open_file("home.md").unwrap();
+        s.open_history(history::Kind::Revision).unwrap();
+        assert_eq!(s.history.as_ref().unwrap().entries.len(), 2);
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn rename_saves_dirty_open_note_before_rewriting_links() {
+        let p = root();
+        fs::write(p.join("a.md"), "[B](b.md)").unwrap();
+        fs::write(p.join("b.md"), "").unwrap();
+        let mut s = State::restore(Some(p.clone()), Some("a.md".into()));
+        s.edit.text = "[B](b.md) plus unsaved".into();
+        s.rename_entry(Path::new("b.md"), "c.md").unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("a.md")).unwrap(),
+            "[B](c.md) plus unsaved"
+        );
+        assert_eq!(s.edit.text, "[B](c.md) plus unsaved");
+        assert_eq!(s.saved, "[B](c.md) plus unsaved");
         fs::remove_dir_all(p).unwrap();
     }
     #[test]

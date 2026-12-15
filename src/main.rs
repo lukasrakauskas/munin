@@ -1,4 +1,5 @@
 mod attachments;
+mod backup;
 mod capture;
 mod commands;
 mod context;
@@ -103,6 +104,9 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
 fn start_dialog(s: &mut State, mode: &'static str) {
     s.dialog = Some(mode);
     s.dialog_target = None;
+    s.cleanup = None;
+    s.restore = None;
+    s.conflict_selected = None;
     s.context = None;
     s.launcher.open = false;
     s.launcher.query.focused = false;
@@ -113,6 +117,9 @@ fn start_dialog(s: &mut State, mode: &'static str) {
 fn dismiss_dialog(s: &mut State) {
     s.dialog = None;
     s.dialog_target = None;
+    s.cleanup = None;
+    s.restore = None;
+    s.conflict_selected = None;
     s.input.focused = false;
     live::focus(s);
 }
@@ -142,8 +149,24 @@ fn submit(s: &mut State) {
             .and_then(|p| s.delete_entry(p)),
         Some("Save a copy") => s.save_recovery_copy(&name),
         Some("Discard unsaved edits") => s.discard_checkpoint(),
-        Some("Restore deleted note") => s.restore_deleted(&name),
+        Some("Restore deleted note") | Some("Restore deleted folder") => s.restore_deleted(&name),
+        Some("Rename conflict copy") => {
+            if let Some(copy) = target.as_deref() {
+                let copy = copy.to_string_lossy();
+                conflict_rename_path(&name).and_then(|new_path| {
+                    crate::sync::resolve_conflict(
+                        s,
+                        &copy,
+                        crate::sync::ConflictResolution::Rename(new_path),
+                    )
+                })
+            } else {
+                Err(std::io::Error::other("No conflict copy selected"))
+            }
+        }
         Some("Clear workspace history") => s.purge_history(),
+        Some("Clean unused attachments") => crate::attachments::cleanup(s),
+        Some("Restore workspace backup") => crate::backup::apply(s),
         Some("Rename note") => s.rename_current(&name),
         Some("Delete note") => s.delete_current(),
         Some("Quick open") => match s.find_notes(&name).first() {
@@ -156,6 +179,19 @@ fn submit(s: &mut State) {
         dismiss_dialog(s);
     }
     report(s, r);
+}
+fn conflict_rename_path(name: &str) -> std::io::Result<String> {
+    if name.is_empty() {
+        return Err(std::io::Error::other("Enter a name for the copy"));
+    }
+    let mut path = name.to_owned();
+    if !std::path::Path::new(&path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    {
+        path.push_str(".md");
+    }
+    Ok(path)
 }
 fn close_note(s: &mut State) {
     match s.save() {

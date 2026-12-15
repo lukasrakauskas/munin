@@ -237,7 +237,7 @@ fn context_rename_targets_inactive_note_without_switching_the_buffer() {
 }
 
 #[test]
-fn folder_context_creates_children_and_refuses_recursive_delete() {
+fn folder_context_creates_children_and_deletes_to_recently_deleted() {
     let (dir, mut rt) = note_runtime("note", (1000.0, 700.0), false);
     std::fs::create_dir(dir.path().join("folder")).unwrap();
     rt.update(|s, _| s.refresh().unwrap());
@@ -255,8 +255,19 @@ fn folder_context_creates_children_and_refuses_recursive_delete() {
         "delete requires confirmation"
     );
     click(&mut rt, "confirm-dialog");
-    assert!(rt.state.error.is_some());
-    assert!(dir.path().join("folder/child.md").exists());
+    assert!(rt.state.error.is_none());
+    assert!(!dir.path().join("folder").exists());
+    rt.update(|s, _| s.open_history(crate::history::Kind::Deleted).unwrap());
+    rt.frame(0.2);
+    assert!(
+        rt.state
+            .history
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.is_folder() && entry.note() == std::path::Path::new("folder"))
+    );
 }
 
 #[test]

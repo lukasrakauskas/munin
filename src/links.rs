@@ -4,7 +4,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use rune::Tx;
 use std::{
     collections::HashSet,
-    io,
+    io::{self, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -39,16 +39,12 @@ pub fn relative_link(source: &Path, target: &Path) -> String {
     up.chain(down).collect::<Vec<_>>().join("/")
 }
 
-pub fn resolve(source: &Path, url: &str) -> Option<(PathBuf, Option<String>)> {
+fn resolve_relative(source: &Path, url: &str) -> Option<(PathBuf, String)> {
     let (path, fragment) = url
         .split_once('#')
-        .map_or((url, None), |(path, fragment)| (path, Some(fragment)));
-    let fragment = match fragment.filter(|value| !value.is_empty()) {
-        Some(value) => Some(percent_decode_str(value).decode_utf8().ok()?.into_owned()),
-        None => None,
-    };
+        .map_or((url, ""), |(path, fragment)| (path, fragment));
     if path.is_empty() {
-        return Some((source.into(), fragment));
+        return Some((source.into(), fragment.to_owned()));
     }
     if path.starts_with('/') || path.contains([':', '?']) {
         return None;
@@ -78,9 +74,169 @@ pub fn resolve(source: &Path, url: &str) -> Option<(PathBuf, Option<String>)> {
             }
         }
     }
-    out.extension()
+    Some((out, fragment.to_owned()))
+}
+
+pub fn resolve(source: &Path, url: &str) -> Option<(PathBuf, Option<String>)> {
+    let (path, fragment) = resolve_relative(source, url)?;
+    if !path
+        .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        .then_some((out, fragment))
+    {
+        return None;
+    }
+    let fragment = if fragment.is_empty() {
+        None
+    } else {
+        Some(
+            percent_decode_str(&fragment)
+                .decode_utf8()
+                .ok()?
+                .into_owned(),
+        )
+    };
+    Some((path, fragment))
+}
+
+fn map_target(target: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    if target == from {
+        return Some(to.to_path_buf());
+    }
+    target.strip_prefix(from).ok().map(|suffix| to.join(suffix))
+}
+
+fn rebase_url(
+    old_source: &Path,
+    new_source: &Path,
+    from: &Path,
+    to: &Path,
+    url: &str,
+) -> Option<String> {
+    let (target, fragment) = resolve_relative(old_source, url)?;
+    let moved = map_target(&target, from, to);
+    if old_source == new_source && moved.is_none() {
+        return None;
+    }
+    let target = moved.unwrap_or(target);
+    let mut rewritten = relative_link(new_source, &target);
+    if !fragment.is_empty() {
+        rewritten.push('#');
+        rewritten.push_str(&fragment);
+    }
+    (rewritten != url).then_some(rewritten)
+}
+
+/// Find the destination byte span of one inline Markdown link or image within its parser range.
+fn destination_span(source: &str, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+    let raw = source.get(range.clone())?;
+    if !raw.ends_with(')') {
+        return None;
+    }
+    let boundary = raw.rfind("](")?;
+    let mut start = range.start + boundary + 2;
+    while source
+        .as_bytes()
+        .get(start)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
+        start += 1;
+    }
+    let bytes = source.as_bytes();
+    if bytes.get(start) == Some(&b'<') {
+        start += 1;
+        let mut end = start;
+        while end < range.end && bytes[end] != b'>' && bytes[end] != b'\n' {
+            end += 1;
+        }
+        return (bytes.get(end) == Some(&b'>')).then_some(start..end);
+    }
+    let mut end = start;
+    while end < range.end {
+        match bytes[end] {
+            b')' | b'\n' if end == start || bytes[end - 1] != b'\\' => break,
+            b' ' | b'\t' | b'\r' | b'\n' => break,
+            b'\\' => end += 2,
+            _ => end += 1,
+        }
+    }
+    let end = end.min(range.end);
+    (end > start).then_some(start..end)
+}
+
+pub fn rewrite_text(
+    source: &str,
+    old_source: &Path,
+    new_source: &Path,
+    from: &Path,
+    to: &Path,
+) -> Option<String> {
+    let mut replacements = Vec::new();
+    for (event, range) in Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+    )
+    .into_offset_iter()
+    {
+        if !matches!(
+            event,
+            Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. })
+        ) {
+            continue;
+        }
+        let Some(span) = destination_span(source, range) else {
+            continue;
+        };
+        if let Some(url) = rebase_url(old_source, new_source, from, to, &source[span.clone()]) {
+            replacements.push((span, url));
+        }
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+    let mut output = source.to_owned();
+    for (span, url) in replacements.into_iter().rev() {
+        output.replace_range(span, &url);
+    }
+    (output != source).then_some(output)
+}
+
+/// Move rewritten notes to the workspace revision store and replace them atomically.
+fn write_rewritten(root: &Path, note: &Path, old: &str, new: &str) -> io::Result<()> {
+    let full = crate::fs::markdown_file(root, note)?;
+    let mut temp = tempfile::NamedTempFile::new_in(full.parent().unwrap())?;
+    temp.as_file()
+        .set_permissions(std::fs::metadata(&full)?.permissions())?;
+    temp.write_all(new.as_bytes())?;
+    temp.as_file().sync_all()?;
+    crate::history::retain_before(
+        root,
+        crate::history::Kind::Revision,
+        note,
+        old.as_bytes(),
+        || {
+            if crate::fs::markdown_file(root, note).and_then(std::fs::read_to_string)? != old {
+                return Err(io::Error::other("The note changed on disk"));
+            }
+            temp.persist(&full).map(|_| ()).map_err(|error| error.error)
+        },
+    )
+}
+
+pub fn rewrite_workspace_links(root: &Path, from: &Path, to: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut changed = Vec::new();
+    for note in crate::fs::scan_workspace(root)? {
+        let old_source = note
+            .strip_prefix(to)
+            .map(|suffix| from.join(suffix))
+            .unwrap_or_else(|_| note.clone());
+        let source = crate::fs::read_markdown(root, &note)?;
+        let Some(rewritten) = rewrite_text(&source, &old_source, &note, from, to) else {
+            continue;
+        };
+        write_rewritten(root, &note, &source, &rewritten)?;
+        changed.push(note);
+    }
+    Ok(changed)
 }
 
 pub struct Heading {
@@ -241,6 +397,39 @@ pub fn insert(doc: &mut rune::TextEdit, source: &Path, target: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_rebase_links_and_preserve_fragments_and_external_urls() {
+        let source = "[Target](folder/target.md#quick%20start) and [Web](https://example.com/a.md)\n\
+                      `[Code](folder/target.md)`\n\
+                      ![Image](.munin-attachments/abc.png)\n\
+                      [Title](folder/target.md \"title\")";
+        let old = Path::new("home.md");
+        let new = Path::new("sub/home.md");
+        let rewritten = rewrite_text(
+            source,
+            old,
+            new,
+            Path::new("folder/target.md"),
+            Path::new("renamed/target.md"),
+        )
+        .unwrap();
+        assert!(rewritten.contains("[Target](../renamed/target.md#quick%20start)"));
+        assert!(rewritten.contains("[Web](https://example.com/a.md)"));
+        assert!(rewritten.contains("`[Code](folder/target.md)`"));
+        assert!(rewritten.contains("![Image](../.munin-attachments/abc.png)"));
+        assert!(rewritten.contains("[Title](../renamed/target.md \"title\")"));
+        assert_eq!(
+            rewrite_text(
+                source,
+                old,
+                old,
+                Path::new("folder/target.md"),
+                Path::new("folder/target.md")
+            ),
+            None
+        );
+    }
 
     #[test]
     fn launcher_wraps_a_full_source_selection_and_undo_restores_it() {

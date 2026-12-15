@@ -512,3 +512,224 @@ fn sync_timing_sample() {
     print("typing UI tick", &mut typing);
     print("dirty reconciliation", &mut reconcile);
 }
+
+fn collision_pair() -> (tempfile::TempDir, Store, super::store::Conflict) {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mut left = seed(&a, "left");
+    let mut right = seed(&b, "right");
+    left.merge(&right.snapshot()).unwrap();
+    right.merge(&left.snapshot()).unwrap();
+    left.materialize().unwrap();
+    right.materialize().unwrap();
+    let conflicts = left.conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    (a, left, conflicts[0].clone())
+}
+
+fn resolve(
+    left: &mut Store,
+    conflict: &super::store::Conflict,
+    resolution: super::store::ConflictResolution,
+) -> std::io::Result<()> {
+    left.resolve_conflict(&super::store::ResolveConflict {
+        copy: conflict.copy.clone(),
+        resolution,
+    })?;
+    left.materialize()
+}
+
+#[test]
+fn colliding_creations_record_conflict_and_keep_original_resolution_survives_reload() {
+    let (a, mut left, conflict) = collision_pair();
+    let notes = left.notes().unwrap();
+    assert_eq!(conflict.original, "note.md");
+    assert!(conflict.copy.starts_with("note (conflict "));
+    assert_eq!(notes[&conflict.copy].id, conflict.copy_id);
+    assert_ne!(notes[&conflict.original].id, conflict.copy_id);
+    let original_text = notes[&conflict.original].text.clone();
+    let copy_text = notes[&conflict.copy].text.clone();
+    assert_ne!(original_text, copy_text);
+    assert_eq!(
+        fs::read_to_string(a.path().join(&conflict.copy)).unwrap(),
+        copy_text
+    );
+
+    resolve(
+        &mut left,
+        &conflict,
+        super::store::ConflictResolution::KeepOriginal,
+    )
+    .unwrap();
+    assert!(left.conflicts().unwrap().is_empty());
+    let after = left.notes().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[&conflict.original].text, original_text);
+    assert_eq!(
+        fs::read_to_string(a.path().join(&conflict.original)).unwrap(),
+        original_text
+    );
+    assert!(!a.path().join(&conflict.copy).exists());
+    drop(left);
+    let mut reopened = Store::open(a.path()).unwrap();
+    reopened.scan().unwrap();
+    reopened.materialize().unwrap();
+    assert!(reopened.conflicts().unwrap().is_empty());
+    assert_eq!(reopened.notes().unwrap().len(), 1);
+}
+
+#[test]
+fn conflict_resolution_use_copy_and_merge_replace_original_and_remove_copy() {
+    let (a, mut left, conflict) = collision_pair();
+    let notes = left.notes().unwrap();
+    let original_text = notes[&conflict.original].text.clone();
+    let copy_text = notes[&conflict.copy].text.clone();
+    let expected = format!(
+        "{}\n\n---\n\n{}",
+        original_text.trim_end_matches(['\r', '\n']),
+        copy_text.trim_start_matches(['\r', '\n'])
+    );
+    resolve(
+        &mut left,
+        &conflict,
+        super::store::ConflictResolution::Merge,
+    )
+    .unwrap();
+    assert!(left.conflicts().unwrap().is_empty());
+    let after = left.notes().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[&conflict.original].text, expected);
+    assert_eq!(
+        fs::read_to_string(a.path().join(&conflict.original)).unwrap(),
+        expected
+    );
+    assert!(!a.path().join(&conflict.copy).exists());
+
+    let (a2, mut left2, conflict2) = collision_pair();
+    let notes2 = left2.notes().unwrap();
+    let copy_text2 = notes2[&conflict2.copy].text.clone();
+    resolve(
+        &mut left2,
+        &conflict2,
+        super::store::ConflictResolution::UseCopy,
+    )
+    .unwrap();
+    assert!(left2.conflicts().unwrap().is_empty());
+    let after2 = left2.notes().unwrap();
+    assert_eq!(after2.len(), 1);
+    assert_eq!(after2[&conflict2.original].text, copy_text2);
+    assert_eq!(
+        fs::read_to_string(a2.path().join(&conflict2.original)).unwrap(),
+        copy_text2
+    );
+    assert!(!a2.path().join(&conflict2.copy).exists());
+}
+
+#[test]
+fn conflict_resolution_rename_moves_copy_and_rejects_collisions() {
+    let (a, mut left, conflict) = collision_pair();
+    let notes = left.notes().unwrap();
+    let original_text = notes[&conflict.original].text.clone();
+    let copy_text = notes[&conflict.copy].text.clone();
+    let collision = resolve(
+        &mut left,
+        &conflict,
+        super::store::ConflictResolution::Rename(conflict.original.clone()),
+    )
+    .unwrap_err();
+    assert!(collision.to_string().contains("already uses that path"));
+    assert_eq!(left.conflicts().unwrap().len(), 1);
+    let missing = left
+        .resolve_conflict(&super::store::ResolveConflict {
+            copy: "missing.md".into(),
+            resolution: super::store::ConflictResolution::KeepOriginal,
+        })
+        .unwrap_err();
+    assert!(missing.to_string().contains("already resolved or changed"));
+
+    resolve(
+        &mut left,
+        &conflict,
+        super::store::ConflictResolution::Rename("folder/resolved.md".into()),
+    )
+    .unwrap();
+    assert!(left.conflicts().unwrap().is_empty());
+    let after = left.notes().unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[&conflict.original].text, original_text);
+    assert_eq!(after["folder/resolved.md"].text, copy_text);
+    assert_eq!(
+        fs::read_to_string(a.path().join(&conflict.original)).unwrap(),
+        original_text
+    );
+    assert_eq!(
+        fs::read_to_string(a.path().join("folder/resolved.md")).unwrap(),
+        copy_text
+    );
+    assert!(!a.path().join(&conflict.copy).exists());
+}
+
+#[test]
+fn sync_now_clears_errors_flushes_and_requests_immediate_dial() {
+    use super::network::{Command, Worker};
+    use crate::state::State;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("note.md"), "base").unwrap();
+    let mut state = State::restore(Some(dir.path().into()), Some("note.md".into()));
+    assert!(super::sync_now(&mut state).is_err());
+    state.sync.set_enabled(true).unwrap();
+    let (worker, mut commands) = Worker::for_commands();
+    state.sync.worker = Some(worker);
+    state.sync.error = Some("old sync error".into());
+    state
+        .sync
+        .peer_errors
+        .insert("peer".into(), "old peer error".into());
+    state.sync.last_poll = None;
+
+    super::sync_now(&mut state).unwrap();
+    assert!(state.sync.error.is_none());
+    assert!(state.sync.peer_errors.is_empty());
+    assert!(state.sync.last_poll.is_some());
+    let mut requested = false;
+    while let Ok(command) = commands.try_recv() {
+        if matches!(command, Command::SyncNow) {
+            requested = true;
+        }
+    }
+    assert!(
+        requested,
+        "Sync now must ask the worker to dial all trusted peers"
+    );
+}
+
+#[test]
+fn diagnostic_events_are_logged_without_replacing_the_visible_error() {
+    use super::network::{Event, Worker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut sync = super::Sync::load(Some(dir.path()));
+    sync.set_enabled(true).unwrap();
+    let (worker, events) = Worker::for_events();
+    sync.worker = Some(worker);
+    events
+        .send(Event::Diagnostic {
+            context: "connect".into(),
+            detail: "dial failed to 192.0.2.1:443".into(),
+        })
+        .unwrap();
+    assert!(sync.events().unwrap());
+    assert_eq!(sync.diagnostic_log.last().unwrap().context, "connect");
+    assert_eq!(
+        sync.diagnostic_log.last().unwrap().detail,
+        "dial failed to 192.0.2.1:443"
+    );
+    assert!(sync.error.is_none());
+    events
+        .send(Event::Error(None, "Sync exchange failed: test".into()))
+        .unwrap();
+    assert!(sync.events().unwrap());
+    assert_eq!(sync.error.as_deref(), Some("Sync exchange failed: test"));
+    assert_eq!(sync.diagnostic_log.len(), 2);
+}

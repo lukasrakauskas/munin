@@ -59,6 +59,18 @@ fn overview(s: &State, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("sync-toggle"),
+            )
+            .child(
+                Button::new("Sync now")
+                    .disabled(!enabled)
+                    .variant(ButtonVariant::Neutral)
+                    .on_press_tx(|s: &mut State, tx| {
+                        let r = crate::sync::sync_now(s);
+                        result(s, r);
+                        tx.wake_after(Duration::from_millis(100));
+                    })
+                    .build(k)
+                    .key("sync-now"),
             ),
     );
     if enabled {
@@ -345,6 +357,78 @@ fn trusted(s: &State, k: &Kit) -> El {
     }
     body.child(paragraph("Removing stops access here, not copies already received. Remove lost devices everywhere. Trust is explicit, not automatically shared.",k))
 }
+fn conflicts(s: &State, k: &Kit) -> El {
+    let conflicts = s.sync.conflicts();
+    let mut body = section(k)
+        .key("sync-conflicts")
+        .child(title("Sync conflicts", k))
+        .child(paragraph(
+            format!(
+                "{} {} need review. Review both versions before you keep one, merge them, or rename the copy.",
+                conflicts.len(),
+                if conflicts.len() == 1 { "conflict copy" } else { "conflict copies" }
+            ),
+            k,
+        ));
+    for conflict in conflicts.iter().take(4) {
+        body = body.child(paragraph(
+            format!("{} ↔ {}", conflict.original, conflict.copy),
+            k,
+        ));
+    }
+    if conflicts.len() > 4 {
+        body = body.child(paragraph(
+            format!("and {} more conflicts", conflicts.len() - 4),
+            k,
+        ));
+    }
+    body.child(
+        Button::new(if conflicts.len() == 1 {
+            "Review conflict"
+        } else {
+            "Review conflicts"
+        })
+        .variant(ButtonVariant::Submit)
+        .on_press(|s: &mut State| {
+            crate::settings::close(s);
+            crate::sync::open_conflict_review(s);
+        })
+        .build(k)
+        .key("sync-review-conflicts"),
+    )
+}
+fn diagnostics(s: &State, k: &Kit) -> El {
+    let mut body = section(k)
+        .key("sync-diagnostics")
+        .child(title("Diagnostics", k))
+        .child(paragraph(
+            "Export a privacy-safe report with app and platform versions, workspace and sync counts, and sanitized error details. It excludes note text, paths, device IDs, invitation codes, peer names, URLs and IP addresses.",
+            k,
+        ))
+        .child(
+            Button::new("Export diagnostics…")
+                .variant(ButtonVariant::Neutral)
+                .on_press_tx(crate::sync::diagnostics::begin_export)
+                .build(k)
+                .key("sync-export-diagnostics"),
+        );
+    if let Some(status) = &s.sync.diagnostics_status {
+        let color = if status.starts_with("Could not") {
+            k.c.danger.fg
+        } else {
+            k.c.text_muted
+        };
+        body = body.child(
+            text(status.clone())
+                .key("sync-diagnostics-status")
+                .w_full()
+                .wrap_anywhere()
+                .font(k.ty.ui)
+                .color(color),
+        );
+    }
+    body
+}
 pub(super) fn view(s: &State, k: &Kit) -> El {
     let mut panel = col()
         .key("sync-settings")
@@ -414,6 +498,9 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
                 ),
         );
     }
+    if !s.sync.conflicts().is_empty() {
+        panel = panel.child(conflicts(s, k));
+    }
     let mut left = overview(s, k).key("sync-overview");
     let mut right = col().key("sync-connection").w_full().min_w(0.0).gap(20.0);
     if !s.sync.requests.is_empty() {
@@ -423,6 +510,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
     if s.sync.enabled() {
         right = right.child(invitation(s, k)).child(trusted(s, k));
     }
+    right = right.child(diagnostics(s, k));
     if s.viewport.0 >= 880.0 {
         left = left.w(320.0);
         right = right.w(0.0).grow(1.0);

@@ -191,8 +191,9 @@ async fn session(
         return Err(err("Nearby pairing is not enabled"));
     }
     let (own, own_nonce) = local(endpoint, &shared);
-    let (mut send, mut recv, remote, remote_nonce) =
-        tokio::time::timeout(Duration::from_secs(10), async {
+    let (mut send, mut recv, remote, remote_nonce) = match tokio::time::timeout(
+        Duration::from_secs(10),
+        async {
             let (mut send, mut recv) = if outgoing {
                 conn.open_bi().await.map_err(err)?
             } else {
@@ -208,9 +209,21 @@ async fn session(
                 String::from_utf8(network::read_frame(&mut recv, 64).await?).map_err(err)?;
             verify_nonce(remote.addr.id, &remote_nonce, &remote.commitment)?;
             Ok::<_, io::Error>((send, recv, remote, remote_nonce))
-        })
-        .await
-        .map_err(|_| err("Nearby device did not respond"))??;
+        },
+    )
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => {
+            let _ = events.send(Event::Diagnostic {
+                context: "pairing".into(),
+                detail: "pairing handshake exceeded 10 seconds".into(),
+            });
+            return Err(err(
+                "Nearby device did not respond. Make sure Munin stays open on both devices, then try again.",
+            ));
+        }
+    };
     let (id, fingerprint) = verification(endpoint.id(), &own_nonce, remote.addr.id, &remote_nonce);
     let peer = Peer {
         addr: remote.addr,
@@ -294,10 +307,29 @@ pub async fn dial(
     gate: Pairing,
     events: mpsc::Sender<Event>,
 ) -> io::Result<()> {
-    let conn = tokio::time::timeout(Duration::from_secs(10), endpoint.connect(addr, ALPN))
-        .await
-        .map_err(|_| err("Nearby device unavailable"))?
-        .map_err(err)?;
+    let unreachable = || {
+        err(
+            "Could not reach the nearby device. Make sure both devices have nearby discovery on and stay open, then try again.",
+        )
+    };
+    let conn =
+        match tokio::time::timeout(Duration::from_secs(10), endpoint.connect(addr, ALPN)).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(error)) => {
+                let _ = events.send(Event::Diagnostic {
+                    context: "pairing".into(),
+                    detail: format!("connect: {error}"),
+                });
+                return Err(unreachable());
+            }
+            Err(_) => {
+                let _ = events.send(Event::Diagnostic {
+                    context: "pairing".into(),
+                    detail: "connect exceeded 10 seconds".into(),
+                });
+                return Err(unreachable());
+            }
+        };
     let result = session(endpoint, &conn, shared, gate, events, true).await;
     conn.close(0u32.into(), b"pairing finished");
     result

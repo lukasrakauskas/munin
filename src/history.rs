@@ -10,6 +10,155 @@ use std::{
 
 const HISTORY: &str = "history";
 pub const MAX_REVISIONS: usize = 25;
+pub const MAX_REVISION_LIMIT: usize = 500;
+pub const MAX_DELETED_LIMIT: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Retention {
+    pub revisions: usize,
+    pub deleted: usize,
+}
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            revisions: MAX_REVISIONS,
+            deleted: 0,
+        }
+    }
+}
+impl Retention {
+    fn valid(self) -> bool {
+        (1..=MAX_REVISION_LIMIT).contains(&self.revisions) && self.deleted <= MAX_DELETED_LIMIT
+    }
+    pub fn parse(revisions: &str, deleted: &str) -> io::Result<Self> {
+        let revisions = revisions
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|value| (1..=MAX_REVISION_LIMIT).contains(value))
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "Saved revisions per note must be from 1 to {MAX_REVISION_LIMIT}"
+                ))
+            })?;
+        let deleted = deleted
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|value| *value <= MAX_DELETED_LIMIT)
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "Deleted notes to keep must be from 0 to {MAX_DELETED_LIMIT} (0 keeps all)"
+                ))
+            })?;
+        Ok(Self { revisions, deleted })
+    }
+}
+
+pub fn retention(root: &Path) -> Retention {
+    let path = root.join(META).join("history.json");
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Retention>(&bytes).ok())
+        .filter(|r| r.valid())
+        .unwrap_or_default()
+}
+
+pub fn set_retention(root: &Path, retention: Retention) -> io::Result<()> {
+    if !retention.valid() {
+        return Err(io::Error::other("Invalid history retention"));
+    }
+    let meta = root.join(META);
+    safe_dir(&meta, true)?;
+    crate::sync::store::atomic(
+        &meta.join("history.json"),
+        &serde_json::to_vec(&retention).map_err(io::Error::other)?,
+    )?;
+    prune_versions(root, retention.revisions);
+    if retention.deleted > 0 {
+        prune_deleted(root, retention.deleted);
+    }
+    Ok(())
+}
+
+fn prune_versions(root: &Path, limit: usize) {
+    let Ok(versions) = history_root(root, false) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(versions.join("versions")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_type()
+            .is_ok_and(|ty| ty.is_dir() && !ty.is_symlink())
+        {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        let mut snapshots: Vec<_> = files
+            .flatten()
+            .filter_map(|file| {
+                let path = file.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("snapshot")
+                    || !file.file_type().is_ok_and(|ty| ty.is_file())
+                {
+                    return None;
+                }
+                read_entry(&path)
+                    .ok()
+                    .map(|(header, _)| (header.created, path))
+            })
+            .collect();
+        snapshots.sort_unstable_by_key(|(created, _)| std::cmp::Reverse(*created));
+        for (_, path) in snapshots.into_iter().skip(limit) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn prune_deleted(root: &Path, limit: usize) {
+    let Ok(directory) = history_root(root, false) else {
+        return;
+    };
+    let Ok(files) = fs::read_dir(directory.join("deleted")) else {
+        return;
+    };
+    let mut snapshots: Vec<_> = files
+        .flatten()
+        .filter_map(|file| {
+            let path = file.path();
+            let kind = file.file_type().ok()?;
+            if kind.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("snapshot") {
+                let (header, _) = read_entry(&path).ok()?;
+                (!header.folder).then_some((header.created, path))
+            } else if kind.is_dir()
+                && path.extension().and_then(|ext| ext.to_str()) == Some("folder")
+            {
+                let (header, _) = read_entry(&path.join(FOLDER_HEADER)).ok()?;
+                header.folder.then_some((header.created, path))
+            } else {
+                None
+            }
+        })
+        .collect();
+    snapshots.sort_unstable_by_key(|(created, _)| std::cmp::Reverse(*created));
+    for (_, path) in snapshots.into_iter().skip(limit) {
+        let _ = remove_entry(&path);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -21,6 +170,8 @@ pub enum Kind {
 struct Header {
     note: PathBuf,
     created: i64,
+    #[serde(default)]
+    folder: bool,
 }
 
 pub struct Entry {
@@ -31,6 +182,10 @@ pub struct Entry {
 impl Entry {
     pub fn note(&self) -> &Path {
         &self.header.note
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.header.folder
     }
 
     pub fn date(&self) -> String {
@@ -44,10 +199,18 @@ impl Entry {
     }
 
     fn preview(&self, root: &Path, kind: Kind) -> io::Result<String> {
+        if self.header.folder {
+            return Ok(
+                "Deleted folder. Restore to recover the folder and all its contents.".into(),
+            );
+        }
         Ok(String::from_utf8_lossy(&self.bytes(root, kind)?).into_owned())
     }
 
     fn bytes(&self, root: &Path, kind: Kind) -> io::Result<Vec<u8>> {
+        if self.header.folder {
+            return Err(io::Error::other("Folder history entry has no note text"));
+        }
         let directory = entries_dir(root, kind, self.note(), false)?;
         if self.path.parent() != Some(&directory) {
             return Err(io::Error::other(
@@ -97,6 +260,20 @@ fn validate_note(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_folder(path: &Path) -> io::Result<()> {
+    let mut parts = path.components();
+    let Some(Component::Normal(first)) = parts.next() else {
+        return Err(io::Error::other("Invalid history folder path"));
+    };
+    if first == META
+        || first == crate::attachments::DIR
+        || !parts.all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::other("Invalid history folder path"));
+    }
+    Ok(())
+}
+
 fn history_root(root: &Path, create: bool) -> io::Result<PathBuf> {
     let meta = root.join(META);
     safe_dir(&meta, create)?;
@@ -129,6 +306,7 @@ fn record(root: &Path, kind: Kind, note: &Path, source: &[u8]) -> io::Result<Pat
         &Header {
             note: note.to_path_buf(),
             created: Utc::now().timestamp_micros(),
+            folder: false,
         },
     )?;
     file.write_all(b"\n")?;
@@ -137,6 +315,73 @@ fn record(root: &Path, kind: Kind, note: &Path, source: &[u8]) -> io::Result<Pat
     let path = directory.join(format!("{}.snapshot", uuid::Uuid::new_v4()));
     file.persist_noclobber(&path).map_err(|e| e.error)?;
     Ok(path)
+}
+
+pub fn archive_attachment(root: &Path, key: &str, bytes: &[u8]) -> io::Result<()> {
+    if !crate::attachments::valid_key(key) {
+        return Err(io::Error::other("Invalid attachment filename"));
+    }
+    let directory = history_root(root, true)?.join("attachments");
+    safe_dir(&directory, true)?;
+    let path = directory.join(key);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
+            return (fs::read(&path)? == bytes)
+                .then_some(())
+                .ok_or_else(|| io::Error::other("Attachment history path is blocked"));
+        }
+        Ok(_) => return Err(io::Error::other("Attachment history path is blocked")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => (fs::read(&path)?
+            == bytes)
+            .then_some(())
+            .ok_or_else(|| io::Error::other("Attachment history path is blocked")),
+        Err(error) => Err(error.error),
+    }
+}
+
+const FOLDER_HEADER: &str = "header.json";
+const FOLDER_CONTENT: &str = "content";
+
+pub fn archive_folder(root: &Path, relative: &Path, full: &Path) -> io::Result<()> {
+    validate_folder(relative)?;
+    let metadata = fs::symlink_metadata(full)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(io::Error::other("Only real folders can be archived"));
+    }
+    let directory = entries_dir(root, Kind::Deleted, Path::new(""), true)?;
+    let entry = directory.join(format!("{}.folder", uuid::Uuid::new_v4()));
+    fs::create_dir(&entry)?;
+    let result = (|| {
+        let mut header = fs::File::create(entry.join(FOLDER_HEADER))?;
+        serde_json::to_writer(
+            &mut header,
+            &Header {
+                note: relative.to_path_buf(),
+                created: Utc::now().timestamp_micros(),
+                folder: true,
+            },
+        )?;
+        header.write_all(b"\n")?;
+        header.sync_all()?;
+        fs::rename(full, entry.join(FOLDER_CONTENT))
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&entry);
+        return Err(error);
+    }
+    let limits = retention(root);
+    if limits.deleted > 0 {
+        prune_deleted(root, limits.deleted);
+    }
+    Ok(())
 }
 
 pub fn retain_before(
@@ -150,12 +395,17 @@ pub fn retain_before(
     let result = change();
     if result.is_err() {
         let _ = fs::remove_file(entry);
-    } else if kind == Kind::Revision {
-        // Once the note is saved, housekeeping errors must never make it appear unsaved.
-        if let Ok(entries) = list(root, kind, note) {
-            for entry in entries.into_iter().skip(MAX_REVISIONS) {
-                let _ = fs::remove_file(entry.path);
+    } else {
+        let limits = retention(root);
+        if kind == Kind::Revision {
+            // Once the note is saved, housekeeping errors must never make it appear unsaved.
+            if let Ok(entries) = list(root, kind, note) {
+                for entry in entries.into_iter().skip(limits.revisions) {
+                    let _ = fs::remove_file(entry.path);
+                }
             }
+        } else if limits.deleted > 0 {
+            prune_deleted(root, limits.deleted);
         }
     }
     result
@@ -172,7 +422,11 @@ fn read_entry(path: &Path) -> io::Result<(Header, BufReader<fs::File>)> {
         return Err(io::Error::other("Invalid history entry header"));
     }
     let header: Header = serde_json::from_str(&header)?;
-    validate_note(&header.note)?;
+    if header.folder {
+        validate_folder(&header.note)?;
+    } else {
+        validate_note(&header.note)?;
+    }
     Ok((header, reader))
 }
 
@@ -186,13 +440,29 @@ fn list(root: &Path, kind: Kind, note: &Path) -> io::Result<Vec<Entry>> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("snapshot")
-            || !entry.file_type()?.is_file()
+        let kind_of = entry.file_type()?;
+        if kind_of.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("snapshot") {
+            let (header, _) = read_entry(&path)?;
+            if header.folder {
+                continue;
+            }
+            entries.push(Entry { header, path });
+        } else if kind == Kind::Deleted
+            && kind_of.is_dir()
+            && path.extension().and_then(|ext| ext.to_str()) == Some("folder")
         {
-            continue;
+            let Ok((header, _)) = read_entry(&path.join(FOLDER_HEADER)) else {
+                continue;
+            };
+            let content = path.join(FOLDER_CONTENT);
+            if !header.folder
+                || !fs::symlink_metadata(&content)
+                    .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+            {
+                continue;
+            }
+            entries.push(Entry { header, path });
         }
-        let (header, _) = read_entry(&path)?;
-        entries.push(Entry { header, path });
     }
     entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.header.created));
     Ok(entries)
@@ -298,7 +568,9 @@ impl State {
     }
 
     pub fn deleted_restore_path(&self) -> io::Result<String> {
-        let path = self.selected_deletion()?.note();
+        let entry = self.selected_deletion()?;
+        let path = entry.note();
+        let folder = entry.is_folder();
         let root = self
             .workspace
             .as_ref()
@@ -309,15 +581,30 @@ impl State {
         } else {
             Path::new("")
         };
-        let original = parent.join(path.file_name().unwrap());
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("Invalid deleted path"))?;
+        let original = parent.join(file_name);
+        let (stem, extension) = if folder {
+            (file_name.to_string_lossy().into_owned(), String::new())
+        } else {
+            (
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                path.extension()
+                    .map(|ext| format!(".{}", ext.to_string_lossy()))
+                    .unwrap_or_else(|| ".md".into()),
+            )
+        };
         let alternatives = (1..=1000).map(|n| {
             let suffix = if n == 1 {
                 String::new()
             } else {
                 format!(" {n}")
             };
-            parent.join(format!("{stem} (restored{suffix}).md"))
+            parent.join(format!("{stem} (restored{suffix}){extension}"))
         });
         for candidate in std::iter::once(original).chain(alternatives) {
             match fs::symlink_metadata(root.join(&candidate)) {
@@ -328,24 +615,63 @@ impl State {
                 Err(e) => return Err(e),
             }
         }
-        Err(io::Error::other(
-            "Choose a different path for this deleted note",
-        ))
+        Err(io::Error::other(if folder {
+            "Choose a different path for this deleted folder"
+        } else {
+            "Choose a different path for this deleted note"
+        }))
     }
 
     pub fn restore_deleted(&mut self, name: &str) -> io::Result<()> {
         let root = self
             .workspace
-            .as_ref()
+            .clone()
             .ok_or_else(|| io::Error::other("No workspace"))?;
-        let entry = self.selected_deletion()?;
-        let bytes = entry.bytes(root, Kind::Deleted)?;
-        let archive = entry.path.clone();
+        let (folder, archive, bytes) = {
+            let entry = self.selected_deletion()?;
+            let folder = entry.is_folder();
+            let archive = entry.path.clone();
+            let bytes = if folder {
+                let content = archive.join(FOLDER_CONTENT);
+                let metadata = fs::symlink_metadata(&content)?;
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    return Err(io::Error::other("Deleted folder archive is damaged"));
+                }
+                None
+            } else {
+                Some(entry.bytes(&root, Kind::Deleted)?)
+            };
+            (folder, archive, bytes)
+        };
         self.save()?;
-        let relative = self.destination(name, true)?;
-        validate_note(&relative)?;
-        let root = self.workspace.as_ref().unwrap();
+        let relative = self.destination(name, !folder)?;
+        if folder {
+            validate_folder(&relative)?;
+        } else {
+            validate_note(&relative)?;
+        }
+        let mut cursor = root.clone();
+        if let Some(parent) = relative.parent() {
+            for component in parent.components() {
+                cursor.push(component);
+                if fs::symlink_metadata(&cursor)?.file_type().is_symlink() {
+                    return Err(io::Error::other("Restore path cannot use a symlink parent"));
+                }
+            }
+        }
         let path = root.join(&relative);
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(io::Error::other("Restore destination already exists"));
+        }
+        if folder {
+            let content = archive.join(FOLDER_CONTENT);
+            fs::rename(&content, &path)?;
+            let _ = fs::remove_dir_all(&archive);
+            self.refresh()?;
+            self.open_history(Kind::Deleted)?;
+            return Ok(());
+        }
+        let bytes = bytes.unwrap();
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
@@ -356,6 +682,24 @@ impl State {
             self.open_file(relative)?;
         } else {
             self.history = None;
+        }
+        Ok(())
+    }
+
+    pub fn apply_retention(&mut self, retention: Retention) -> io::Result<()> {
+        crate::sync::settle(self)?;
+        let root = self
+            .workspace
+            .clone()
+            .ok_or_else(|| io::Error::other("No workspace"))?;
+        set_retention(&root, retention)?;
+        self.retention_error = None;
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|panel| panel.kind == Kind::Deleted)
+        {
+            let _ = self.open_history(Kind::Deleted);
         }
         Ok(())
     }
@@ -517,6 +861,104 @@ mod tests {
                 .preview(dir.path(), Kind::Revision)
                 .unwrap(),
             "2"
+        );
+    }
+
+    #[test]
+    fn configurable_retention_prunes_revisions_and_deleted_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = Path::new("note.md");
+        for n in 0..5 {
+            retain_before(dir.path(), Kind::Revision, note, n.to_string(), || Ok(())).unwrap();
+        }
+        for n in 0..4 {
+            retain_before(
+                dir.path(),
+                Kind::Deleted,
+                Path::new(&format!("removed-{n}.md")),
+                n.to_string(),
+                || Ok(()),
+            )
+            .unwrap();
+        }
+        set_retention(
+            dir.path(),
+            Retention {
+                revisions: 2,
+                deleted: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            retention(dir.path()),
+            Retention {
+                revisions: 2,
+                deleted: 2
+            }
+        );
+        assert_eq!(list(dir.path(), Kind::Revision, note).unwrap().len(), 2);
+        assert_eq!(
+            list(dir.path(), Kind::Deleted, Path::new(""))
+                .unwrap()
+                .len(),
+            2
+        );
+
+        for n in 0..4 {
+            retain_before(
+                dir.path(),
+                Kind::Deleted,
+                Path::new(&format!("later-{n}.md")),
+                n.to_string(),
+                || Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            list(dir.path(), Kind::Deleted, Path::new(""))
+                .unwrap()
+                .len(),
+            2
+        );
+
+        assert!(
+            set_retention(
+                dir.path(),
+                Retention {
+                    revisions: 0,
+                    deleted: 0
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            set_retention(
+                dir.path(),
+                Retention {
+                    revisions: MAX_REVISION_LIMIT + 1,
+                    deleted: 0
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            set_retention(
+                dir.path(),
+                Retention {
+                    revisions: 1,
+                    deleted: MAX_DELETED_LIMIT + 1
+                }
+            )
+            .is_err()
+        );
+        assert!(Retention::parse("x", "0").is_err());
+        assert!(Retention::parse("1", "-1").is_err());
+        assert!(
+            Retention::parse(" 3 ", " 0 ").unwrap()
+                == Retention {
+                    revisions: 3,
+                    deleted: 0
+                }
         );
     }
 }

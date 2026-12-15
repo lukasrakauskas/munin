@@ -330,6 +330,77 @@ fn key_for(note: &Path, url: &str) -> Option<String> {
     (joined.parent() == Some(Path::new(DIR)) && valid_key(key)).then(|| key.to_owned())
 }
 
+#[derive(Clone, Default)]
+pub struct Cleanup {
+    pub files: Vec<(String, u64)>,
+    pub bytes: u64,
+}
+
+pub fn unused(root: &Path) -> io::Result<Vec<(String, u64)>> {
+    let mut used = BTreeSet::new();
+    for note in crate::fs::scan_workspace(root)? {
+        let markdown = crate::fs::read_markdown(root, &note)?;
+        used.extend(references(&note, &markdown).map(|(_, key)| key));
+    }
+    let directory = root.join(DIR);
+    match fs::symlink_metadata(&directory) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return Err(error("Attachment folder must be a real directory")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    }
+    let mut unused = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if valid_key(&key) && entry.file_type()?.is_file() && !used.contains(&key) {
+            unused.push((key, entry.metadata()?.len()));
+        }
+    }
+    unused.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(unused)
+}
+
+pub fn start_cleanup(s: &mut State) {
+    let result: io::Result<()> = (|| {
+        s.save()?;
+        crate::sync::settle(s)?;
+        let root = s
+            .workspace
+            .as_deref()
+            .ok_or_else(|| error("Open a workspace first"))?;
+        let files = unused(root)?;
+        let bytes = files.iter().map(|(_, size)| *size).sum();
+        crate::start_dialog(s, "Clean unused attachments");
+        s.cleanup = Some(Cleanup { files, bytes });
+        Ok(())
+    })();
+    if let Err(err) = result {
+        s.error = Some(err.to_string());
+    }
+}
+
+pub fn cleanup(s: &mut State) -> io::Result<()> {
+    s.save()?;
+    crate::sync::settle(s)?;
+    let root = s
+        .workspace
+        .as_deref()
+        .ok_or_else(|| error("Open a workspace first"))?;
+    for (key, _) in unused(root)? {
+        let path = image_path(root, &key, false)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let bytes = read_bounded(&path)?;
+        verify(&key, &bytes)?;
+        crate::history::archive_attachment(root, &key, &bytes)?;
+        fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
 fn references<'a>(
     note: &'a Path,
     markdown: &'a str,
@@ -434,6 +505,47 @@ mod tests {
                 .is_empty()
         );
         assert!(key_for(note, &format!("../../{DIR}/{key}")).is_none());
+    }
+
+    #[test]
+    fn cleanup_moves_only_unreferenced_images_to_workspace_history() {
+        let root = tempfile::tempdir().unwrap();
+        let (used, used_bytes) = test_png(10);
+        let (spare, spare_bytes) = test_png(20);
+        install(root.path(), &used, &used_bytes).unwrap();
+        install(root.path(), &spare, &spare_bytes).unwrap();
+        fs::write(
+            root.path().join("note.md"),
+            format!("![Used]({DIR}/{used})"),
+        )
+        .unwrap();
+        assert_eq!(
+            unused(root.path()).unwrap(),
+            vec![(spare.clone(), spare_bytes.len() as u64)]
+        );
+        let mut state = State::restore(Some(root.path().into()), Some("note.md".into()));
+        start_cleanup(&mut state);
+        assert_eq!(state.dialog, Some("Clean unused attachments"));
+        assert_eq!(state.cleanup.as_ref().unwrap().files.len(), 1);
+        cleanup(&mut state).unwrap();
+        assert!(root.path().join(DIR).join(&used).exists());
+        assert!(!root.path().join(DIR).join(&spare).exists());
+        let archived = root
+            .path()
+            .join(crate::sync::store::META)
+            .join("history")
+            .join("attachments")
+            .join(&spare);
+        assert_eq!(fs::read(archived).unwrap(), spare_bytes);
+        state.purge_history().unwrap();
+        assert!(
+            !root
+                .path()
+                .join(crate::sync::store::META)
+                .join("history")
+                .exists()
+        );
+        assert!(root.path().join(DIR).join(&used).exists());
     }
 
     #[cfg(unix)]

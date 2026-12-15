@@ -5,7 +5,7 @@ mod sync;
 use crate::{live, state::State};
 use rune::{El, Icon, ScrollSpec, TextStyle, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, TabStrip, glyphs,
+    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, TabStrip, TextInput, glyphs,
     shell::{TabItem, TabOrientation},
 };
 use std::time::Duration;
@@ -46,6 +46,18 @@ impl Tab {
 pub fn open(s: &mut State) {
     s.settings = true;
     s.dialog = None;
+    s.cleanup = None;
+    s.restore = None;
+    s.conflict_selected = None;
+    s.sync.diagnostics_status = None;
+    let retention = s
+        .workspace
+        .as_deref()
+        .map(crate::history::retention)
+        .unwrap_or_default();
+    s.retention_revisions = rune::TextEdit::new(retention.revisions.to_string());
+    s.retention_deleted = rune::TextEdit::new(retention.deleted.to_string());
+    s.retention_error = None;
     s.context = None;
     s.launcher.open = false;
     s.launcher.query.focused = false;
@@ -78,6 +90,14 @@ fn toggle(s: &mut State) {
         s.sync.error = Some(format!(
             "Sync paused. Your editor buffer was retained, but saving needs attention: {e}"
         ));
+    }
+}
+fn save_retention(s: &mut State) {
+    let result =
+        crate::history::Retention::parse(&s.retention_revisions.text, &s.retention_deleted.text)
+            .and_then(|retention| s.apply_retention(retention));
+    if let Err(error) = result {
+        s.retention_error = Some(error.to_string());
     }
 }
 fn paragraph(value: impl Into<String>, k: &Kit) -> El {
@@ -212,8 +232,115 @@ fn general(s: &State, k: &Kit) -> El {
                     ),
             ),
         )
+        .child(
+            section(k)
+                .key("backup-settings")
+                .child(title("Backup & restore", k))
+                .child(paragraph(
+                    "Export a portable archive of Markdown notes and image attachments. Private .munin-sync state, including device pairing and sync history, stays on this device.",
+                    k,
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Export backup…")
+                                .variant(ButtonVariant::Neutral)
+                                .disabled(s.workspace.is_none())
+                                .on_press_tx(|s: &mut State, tx| {
+                                    if s.settings {
+                                        close(s);
+                                    }
+                                    crate::backup::begin_export(s, tx);
+                                })
+                                .build(k)
+                                .key("settings-export-backup"),
+                        )
+                        .child(
+                            Button::new("Restore backup…")
+                                .variant(ButtonVariant::Neutral)
+                                .disabled(s.workspace.is_none())
+                                .on_press_tx(|s: &mut State, tx| {
+                                    if s.settings {
+                                        close(s);
+                                    }
+                                    crate::backup::begin_restore(s, tx);
+                                })
+                                .build(k)
+                                .key("settings-restore-backup"),
+                        ),
+                ),
+        )
 }
-fn privacy(k: &Kit) -> El {
+fn retention_section(s: &State, k: &Kit) -> El {
+    let mut panel = section(k)
+        .key("retention-settings")
+        .child(title("History retention", k))
+        .child(paragraph(
+            "Choose how many local history copies this workspace keeps per note and among deleted notes. This device only; other devices keep their own settings.",
+            k,
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(text("Saved revisions per note").font(k.ty.small).color(k.c.text_muted))
+                        .child(
+                            TextInput::new(&s.retention_revisions)
+                                .width(None)
+                                .placeholder("1–500")
+                                .on_edit(|s: &mut State| &mut s.retention_revisions)
+                                .on_key(crate::key)
+                                .on_submit(|s: &mut State, _| save_retention(s))
+                                .build(k)
+                                .key("retention-revisions"),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(text("Deleted notes to keep").font(k.ty.small).color(k.c.text_muted))
+                        .child(
+                            TextInput::new(&s.retention_deleted)
+                                .width(None)
+                                .placeholder("0 keeps all")
+                                .on_edit(|s: &mut State| &mut s.retention_deleted)
+                                .on_key(crate::key)
+                                .on_submit(|s: &mut State, _| save_retention(s))
+                                .build(k)
+                                .key("retention-deleted"),
+                        ),
+                ),
+        )
+        .child(
+            Button::new("Save retention")
+                .variant(ButtonVariant::Neutral)
+                .disabled(s.workspace.is_none())
+                .on_press(|s: &mut State| save_retention(s))
+                .build(k)
+                .key("retention-save"),
+        );
+    if let Some(error) = &s.retention_error {
+        panel = panel.child(
+            text(error.clone())
+                .key("retention-error")
+                .w_full()
+                .wrap_anywhere()
+                .font(k.ty.ui)
+                .color(k.c.danger.fg),
+        );
+    }
+    panel
+}
+fn privacy(s: &State, k: &Kit) -> El {
     col().key("privacy-settings").w_full().gap(24.0)
         .child(heading("Privacy & storage", "Local files. Explicit trust. No accounts.",k))
         .child(section(k).child(title("Connections are end-to-end encrypted",k))
@@ -225,6 +352,7 @@ fn privacy(k: &Kit) -> El {
         .child(section(k).child(title("Your files stay yours",k))
             .child(paragraph("Markdown and referenced Munin image attachments sync. Empty folders stay local. Both apps need to be open at overlapping times. Sync is not a backup. Local notes, private keys and CRDT history are not encrypted at rest.",k))
             .child(paragraph("Private state lives in .munin-sync. Never copy that folder to another device; pair it instead. Back up both the Markdown workspace and metadata before repairing or resetting history.",k)))
+        .child(retention_section(s, k))
 }
 pub fn view(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
     let tabs = TabStrip::new("settings-tabs", TabOrientation::Horizontal)
@@ -264,7 +392,7 @@ pub fn view(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
     let panel = match s.settings_tab {
         Tab::General => general(s, k),
         Tab::Sync => sync::view(s, k),
-        Tab::Privacy => privacy(k),
+        Tab::Privacy => privacy(s, k),
     };
     col()
         .key("settings-view")

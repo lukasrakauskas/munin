@@ -118,6 +118,7 @@ pub enum Command {
     Nearby(bool),
     NearbyConnect(EndpointAddr),
     Decide(String, bool),
+    SyncNow,
 }
 pub enum Event {
     Nearby(Peer),
@@ -131,6 +132,7 @@ pub enum Event {
     Document(Vec<u8>),
     Synced(EndpointId),
     Error(Option<EndpointId>, String),
+    Diagnostic { context: String, detail: String },
     Fatal(String),
 }
 pub struct Worker {
@@ -158,6 +160,22 @@ impl Worker {
                 inbox: Inbox::default(),
             },
             sender,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_commands() -> (Self, channel::UnboundedReceiver<Command>) {
+        let (commands, receiver) = channel::unbounded_channel();
+        let (_sender, events) = mpsc::channel();
+        let (stop, _) = watch::channel(false);
+        (
+            Self {
+                commands,
+                events,
+                stop,
+                inbox: Inbox::default(),
+            },
+            receiver,
         )
     }
 
@@ -340,6 +358,27 @@ fn finish(
     }
     Ok(notes)
 }
+pub(super) fn connect_error() -> io::Error {
+    err(
+        "Could not connect to this device. Check that Munin is open on both devices and that both have network access, then choose Sync now.",
+    )
+}
+pub(super) fn handshake_error(error: impl std::fmt::Display) -> io::Error {
+    err(format!(
+        "Connected to this device, but the sync handshake did not finish: {error}. Choose Sync now to retry; if it keeps failing, make sure both devices run the same Munin version."
+    ))
+}
+pub(super) fn exchange_error(error: impl std::fmt::Display) -> io::Error {
+    err(format!(
+        "Sync exchange failed: {error}. Choose Sync now to retry; if it keeps failing, make sure both devices run the same Munin version."
+    ))
+}
+pub(super) fn image_error(error: impl std::fmt::Display) -> String {
+    format!("Notes synced, but image transfer failed: {error}. Choose Sync now to retry.")
+}
+pub(super) fn timeout_error() -> String {
+    "Connection timed out before the exchange finished. Make sure Munin is open on the other device, then choose Sync now.".into()
+}
 async fn transfer_images(
     shared: &Shared,
     notes: &BTreeMap<String, Note>,
@@ -411,10 +450,11 @@ pub async fn serve(
         if remote.attachments
             && let Err(error) = transfer_images(&shared, &notes, &mut send, &mut recv, false).await
         {
-            let _ = events.send(Event::Error(
-                Some(remote.addr.id),
-                format!("Image sync: {error}"),
-            ));
+            let _ = events.send(Event::Diagnostic {
+                context: "images".into(),
+                detail: error.to_string(),
+            });
+            let _ = events.send(Event::Error(Some(remote.addr.id), image_error(&error)));
             return Err(error);
         }
         let _ = events.send(Event::Synced(remote.addr.id));
@@ -433,23 +473,94 @@ pub async fn dial(
     shared: Shared,
     events: mpsc::Sender<Event>,
 ) -> io::Result<()> {
-    let conn = endpoint.connect(addr, ALPN).await.map_err(err)?;
+    let conn = match endpoint.connect(addr, ALPN).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            let _ = events.send(Event::Diagnostic {
+                context: "connect".into(),
+                detail: error.to_string(),
+            });
+            return Err(connect_error());
+        }
+    };
     let result = async {
-        let (mut send, mut recv) = conn.open_bi().await.map_err(err)?;
-        write_hello(&mut send, &hello(endpoint, &shared, token)).await?;
-        let remote = read_hello(&mut recv).await?;
-        check_hello(&remote, &conn)?;
-        approved(&shared, &remote, &events)?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|error| {
+            let _ = events.send(Event::Diagnostic {
+                context: "connect".into(),
+                detail: format!("open sync channel: {error}"),
+            });
+            err(format!(
+                "Connected to this device, but could not open a sync channel: {error}. Choose Sync now to retry."
+            ))
+        })?;
+        write_hello(&mut send, &hello(endpoint, &shared, token))
+            .await
+            .map_err(|error| {
+                let _ = events.send(Event::Diagnostic {
+                    context: "handshake".into(),
+                    detail: error.to_string(),
+                });
+                handshake_error(error)
+            })?;
+        let remote = read_hello(&mut recv).await.map_err(|error| {
+            let _ = events.send(Event::Diagnostic {
+                context: "handshake".into(),
+                detail: error.to_string(),
+            });
+            handshake_error(error)
+        })?;
+        check_hello(&remote, &conn).map_err(|error| {
+            let _ = events.send(Event::Diagnostic {
+                context: "handshake".into(),
+                detail: error.to_string(),
+            });
+            handshake_error(error)
+        })?;
+        approved(&shared, &remote, &events).map_err(|error| {
+            let _ = events.send(Event::Diagnostic {
+                context: "handshake".into(),
+                detail: error.to_string(),
+            });
+            handshake_error(error)
+        })?;
         let doc = shared.lock().unwrap().doc.clone();
-        let doc = exchange(doc, &mut send, &mut recv, true).await?;
-        let notes = finish(&shared, doc, &events)?;
+        let doc = exchange(doc, &mut send, &mut recv, true)
+            .await
+            .map_err(|error| {
+                let _ = events.send(Event::Diagnostic {
+                    context: "exchange".into(),
+                    detail: error.to_string(),
+                });
+                exchange_error(error)
+            })?;
+        let notes = finish(&shared, doc, &events).map_err(|error| {
+            let _ = events.send(Event::Diagnostic {
+                context: "exchange".into(),
+                detail: error.to_string(),
+            });
+            exchange_error(error)
+        })?;
         if remote.attachments {
             transfer_images(&shared, &notes, &mut send, &mut recv, true)
                 .await
-                .map_err(|error| err(format!("Image sync: {error}")))?;
+                .map_err(|error| {
+                    let _ = events.send(Event::Diagnostic {
+                        context: "images".into(),
+                        detail: error.to_string(),
+                    });
+                    err(image_error(error))
+                })?;
         }
         let _ = events.send(Event::Synced(remote.addr.id));
-        send.finish().map_err(err)?;
+        send.finish().map_err(|error| {
+            let _ = events.send(Event::Diagnostic {
+                context: "close".into(),
+                detail: error.to_string(),
+            });
+            err(format!(
+                "Sync finished, but the connection closed early: {error}. Choose Sync now if changes are missing."
+            ))
+        })?;
         let _ = send.stopped().await;
         Ok(())
     }
@@ -464,9 +575,9 @@ fn spawn_dial(
     shared: Shared,
     events: mpsc::Sender<Event>,
     slots: Arc<Semaphore>,
-) {
+) -> bool {
     let Ok(permit) = slots.try_acquire_owned() else {
-        return;
+        return false;
     };
     tokio::spawn(async move {
         let id = addr.id;
@@ -478,13 +589,20 @@ fn spawn_dial(
         let error = match result {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e.to_string()),
-            Err(_) => Some("Device unavailable; retrying automatically".into()),
+            Err(_) => {
+                let _ = events.send(Event::Diagnostic {
+                    context: "timeout".into(),
+                    detail: format!("exchange exceeded {} seconds", SESSION_TIMEOUT.as_secs()),
+                });
+                Some(timeout_error())
+            }
         };
         if let Some(error) = error {
             let _ = events.send(Event::Error(Some(id), error));
         }
         drop(permit);
     });
+    true
 }
 async fn run(
     secret: [u8; 32],
@@ -542,7 +660,22 @@ async fn run(
             command = commands.recv() => match command {
                 Some(Command::Snapshot(bytes)) => {
                     let result = AutoCommit::load(&bytes).map_err(err).and_then(|mut doc| state.lock().unwrap().doc.merge(&mut doc).map(|_| ()).map_err(err));
-                    if let Err(e) = result { let _ = events.send(Event::Error(None, e.to_string())); }
+                    if let Err(e) = result {
+                        let _ = events.send(Event::Error(
+                            None,
+                            format!("Could not update the local sync snapshot: {e}. Choose Sync now to retry."),
+                        ));
+                    }
+                },
+                Some(Command::SyncNow) => {
+                    let peers: Vec<_> = state.lock().unwrap().auth.peers.values().cloned().collect();
+                    let mut all_started = true;
+                    for peer in peers {
+                        all_started &= spawn_dial(endpoint.clone(), peer.addr, None, state.clone(), events.clone(), slots.clone());
+                    }
+                    if !all_started {
+                        let _ = events.send(Event::Error(None, "Too many active connections. Some paired devices were not contacted; choose Sync now again shortly.".into()));
+                    }
                 },
                 Some(Command::Images(images)) => state.lock().unwrap().attachments.local = images,
                 Some(Command::Invite) => {
