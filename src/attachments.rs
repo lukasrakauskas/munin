@@ -246,7 +246,7 @@ fn verify_details(key: &str, bytes: &[u8]) -> io::Result<u64> {
     Ok(pixels)
 }
 
-fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     if !fs::metadata(path)?.is_file() {
         return Err(error("Select an image file"));
@@ -262,7 +262,7 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn image_path(root: &Path, key: &str, create: bool) -> io::Result<PathBuf> {
+pub(crate) fn image_path(root: &Path, key: &str, create: bool) -> io::Result<PathBuf> {
     if !valid_key(key) {
         return Err(error("Invalid attachment filename"));
     }
@@ -313,7 +313,7 @@ pub fn install(root: &Path, key: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn key_for(note: &Path, url: &str) -> Option<String> {
+pub(crate) fn key_for(note: &Path, url: &str) -> Option<String> {
     if url.contains(['\\', ':', '?', '#']) {
         return None;
     }

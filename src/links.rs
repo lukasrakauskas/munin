@@ -393,6 +393,19 @@ pub struct Heading {
     pub start: usize,
 }
 
+pub fn slug(title: &str) -> String {
+    title
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            '-' | '_' => Some(c),
+            c if c.is_alphanumeric() => Some(c),
+            c if c.is_whitespace() => Some('-'),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn headings(source: &str) -> Vec<Heading> {
     let mut out = Vec::new();
     let mut used = HashSet::new();
@@ -425,18 +438,7 @@ pub fn headings(source: &str) -> Vec<Heading> {
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some((level, start, explicit, title)) = heading.take() {
-                    let base = explicit.map(|id| id.into_string()).unwrap_or_else(|| {
-                        title
-                            .to_lowercase()
-                            .chars()
-                            .filter_map(|c| match c {
-                                '-' | '_' => Some(c),
-                                c if c.is_alphanumeric() => Some(c),
-                                c if c.is_whitespace() => Some('-'),
-                                _ => None,
-                            })
-                            .collect()
-                    });
+                    let base = explicit.map_or_else(|| slug(&title), |id| id.into_string());
                     let mut id = base.clone();
                     let mut suffix = 1;
                     while !used.insert(id.clone()) {

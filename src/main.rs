@@ -5,6 +5,7 @@ mod commands;
 mod context;
 #[cfg(test)]
 mod entry_tests;
+mod export;
 mod frontmatter;
 mod fs;
 mod history;

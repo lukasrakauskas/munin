@@ -39,6 +39,7 @@ pub enum Action {
     Image,
     CleanAttachments,
     ExportBackup,
+    ExportHtml,
     RestoreBackup,
     ResolveSyncConflicts,
     Checkbox,
@@ -248,6 +249,12 @@ pub fn registry() -> Vec<Command> {
             "Export workspace backup…",
             None,
             "save archive copy export notes images",
+        ),
+        (
+            ExportHtml,
+            "Export note as HTML…",
+            None,
+            "save html export pdf print",
         ),
         (
             RestoreBackup,
@@ -489,6 +496,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Image => crate::attachments::choose(s, tx),
         CleanAttachments => crate::attachments::start_cleanup(s),
         ExportBackup => crate::backup::begin_export(s, tx),
+        ExportHtml => crate::export::begin(s, tx),
         RestoreBackup => crate::backup::begin_restore(s, tx),
         ResolveSyncConflicts => crate::sync::open_conflict_review(s),
         DeleteLine => mutate(s, tx, |d| {
