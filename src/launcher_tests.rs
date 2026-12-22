@@ -91,7 +91,7 @@ fn command_palette_runs_actions_and_arrows_choose_results() {
     chord(&mut rt, 'p', false);
     type_text(&mut rt, "new note");
     key(&mut rt, rune::Key::Enter);
-    assert_eq!(rt.state.dialog, Some("New note"));
+    assert_eq!(rt.state.dialog, Some(crate::dialog::Dialog::NewNote));
     type_text(&mut rt, "fresh");
     key(&mut rt, rune::Key::Enter);
     assert_eq!(

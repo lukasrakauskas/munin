@@ -1,6 +1,8 @@
 //! Sidebar context menus. Keep the clicked target separate from the active editing buffer.
 use crate::{
-    choose_folder, report, start_dialog,
+    choose_folder,
+    dialog::{Dialog, start_dialog},
+    report,
     state::{Context, State, path_id},
 };
 use rune::{El, PointerPress, el};
@@ -24,10 +26,10 @@ pub fn tree_item(node: &FileNode<()>, row: &TreeRow<'_>) -> TreeItem {
     )
 }
 
-pub fn start_action(s: &mut State, mode: &'static str, target: Option<PathBuf>) {
+pub fn start_action(s: &mut State, dialog: Dialog, target: Option<PathBuf>) {
     s.context = None;
-    start_dialog(s, mode);
-    if mode == "Rename entry" {
+    start_dialog(s, dialog);
+    if dialog == Dialog::RenameEntry {
         let name = target
             .as_ref()
             .and_then(|p| p.file_name())
@@ -99,13 +101,13 @@ pub fn menu(s: &State, k: &Kit, body: El) -> El {
         let delete = path.clone();
         menu = menu
             .item(MenuItem::new("Rename…").on_select(move |s: &mut State| {
-                start_action(s, "Rename entry", Some(rename.clone()))
+                start_action(s, Dialog::RenameEntry, Some(rename.clone()))
             }))
             .item(
                 MenuItem::new("Delete…")
                     .danger(true)
                     .on_select(move |s: &mut State| {
-                        start_action(s, "Delete entry", Some(delete.clone()))
+                        start_action(s, Dialog::DeleteEntry, Some(delete.clone()))
                     }),
             )
             .separator()
@@ -122,12 +124,14 @@ pub fn menu(s: &State, k: &Kit, body: El) -> El {
         .item(
             MenuItem::new("New note…")
                 .disabled(s.workspace.is_none())
-                .on_select(move |s: &mut State| start_action(s, "New note", folder.clone())),
+                .on_select(move |s: &mut State| start_action(s, Dialog::NewNote, folder.clone())),
         )
         .item(
             MenuItem::new("New folder…")
                 .disabled(s.workspace.is_none())
-                .on_select(move |s: &mut State| start_action(s, "New folder", new_folder.clone())),
+                .on_select(move |s: &mut State| {
+                    start_action(s, Dialog::NewFolder, new_folder.clone())
+                }),
         )
         .separator()
         .item(

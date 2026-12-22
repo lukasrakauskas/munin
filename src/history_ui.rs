@@ -1,4 +1,9 @@
-use crate::{history::Kind, report, start_dialog, state::State};
+use crate::{
+    dialog::{Dialog, start_dialog},
+    history::Kind,
+    report,
+    state::State,
+};
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -151,9 +156,9 @@ pub fn view(s: &State, k: &Kit) -> El {
                             start_dialog(
                                 s,
                                 if selected_folder {
-                                    "Restore deleted folder"
+                                    Dialog::RestoreDeletedFolder
                                 } else {
-                                    "Restore deleted note"
+                                    Dialog::RestoreDeletedNote
                                 },
                             );
                             s.input = rune::TextEdit::new(path);
@@ -182,7 +187,7 @@ pub fn view(s: &State, k: &Kit) -> El {
     content.child(
         Button::new("Clear workspace history…")
             .variant(ButtonVariant::Danger)
-            .on_press(|s: &mut State| start_dialog(s, "Clear workspace history"))
+            .on_press(|s: &mut State| start_dialog(s, Dialog::ClearWorkspaceHistory))
             .build(k)
             .key("clear-history"),
     )

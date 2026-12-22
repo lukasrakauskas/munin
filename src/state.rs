@@ -1,3 +1,4 @@
+use crate::dialog::Dialog;
 use crate::history::{self, Kind};
 use rune::TextEdit;
 use rune_kit::{FileNode, TreeModel};
@@ -38,7 +39,7 @@ pub struct State {
     pub viewport: (f32, f32),
     pub reading_width: f32,
     pub theme: u8,
-    pub dialog: Option<&'static str>,
+    pub dialog: Option<Dialog>,
     pub dialog_target: Option<PathBuf>,
     pub context: Option<Context>,
     pub input: TextEdit,

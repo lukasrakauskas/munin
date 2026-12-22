@@ -1,5 +1,9 @@
 //! Content-addressed image copies and workspace-relative Markdown references.
-use crate::{commands, state::State};
+use crate::{
+    commands,
+    dialog::{Dialog, start_dialog},
+    state::State,
+};
 use image::ImageDecoder;
 use pulldown_cmark::{Event, Parser, Tag};
 use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache, Tx, Waker};
@@ -371,7 +375,7 @@ pub fn start_cleanup(s: &mut State) {
             .ok_or_else(|| error("Open a workspace first"))?;
         let files = unused(root)?;
         let bytes = files.iter().map(|(_, size)| *size).sum();
-        crate::start_dialog(s, "Clean unused attachments");
+        start_dialog(s, Dialog::CleanUnusedAttachments);
         s.cleanup = Some(Cleanup { files, bytes });
         Ok(())
     })();
@@ -525,7 +529,7 @@ mod tests {
         );
         let mut state = State::restore(Some(root.path().into()), Some("note.md".into()));
         start_cleanup(&mut state);
-        assert_eq!(state.dialog, Some("Clean unused attachments"));
+        assert_eq!(state.dialog, Some(Dialog::CleanUnusedAttachments));
         assert_eq!(state.cleanup.as_ref().unwrap().files.len(), 1);
         cleanup(&mut state).unwrap();
         assert!(root.path().join(DIR).join(&used).exists());
