@@ -215,7 +215,7 @@ fn document(source: &str, root: Option<&Path>, note: &Path, notes: &[PathBuf]) -
         .into_iter()
         .map(|heading| (heading.start, heading.id))
         .collect();
-    let events = transform(&parsed, root, note, notes, &ids);
+    let events = transform(&parsed, root, note, &links::NoteNames::new(notes), &ids);
     let mut body = String::new();
     html::push_html(&mut body, events.into_iter());
     format!(
@@ -228,7 +228,7 @@ fn transform<'a>(
     parsed: &'a [(Event<'a>, Range<usize>)],
     root: Option<&Path>,
     note: &Path,
-    notes: &[PathBuf],
+    notes: &links::NoteNames,
     ids: &HashMap<usize, String>,
 ) -> Vec<Event<'a>> {
     let mut out = Vec::new();
@@ -408,8 +408,8 @@ fn html_target(source: &Path, url: &str) -> Option<String> {
     })
 }
 
-fn wikilink_target(source: &Path, target: &str, notes: &[PathBuf]) -> Option<String> {
-    let (path, fragment) = links::resolve_wikilink(target, source, notes)?;
+fn wikilink_target(source: &Path, target: &str, notes: &links::NoteNames) -> Option<String> {
+    let (path, fragment) = notes.resolve(target, source)?;
     let fragment = fragment.map(|fragment| links::slug(&fragment));
     if path == source {
         return Some(format!("#{}", fragment.unwrap_or_default()));

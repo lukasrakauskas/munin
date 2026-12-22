@@ -84,7 +84,7 @@ pub fn export(s: &mut State, destination: &Path) -> io::Result<()> {
         let mut hasher = blake3::Hasher::new();
         writer.write_all(MAGIC)?;
         hasher.update(MAGIC);
-        let notes = workspace_fs::scan_workspace(root)?;
+        let notes = workspace_fs::scan_workspace_all(root)?;
         if notes.len() > MAX_NOTES {
             return Err(error("Workspace has too many notes for a backup"));
         }

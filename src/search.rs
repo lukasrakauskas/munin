@@ -1,5 +1,5 @@
 //! Background, local-only workspace content search.
-use crate::{fs, state::State};
+use crate::state::State;
 use rune::Tx;
 use std::{
     io,
@@ -18,6 +18,7 @@ pub const RESULT_LIMIT: usize = 200;
 const DEBOUNCE: f64 = 0.15;
 const REFRESH: f64 = 2.0;
 const WORKER_POLL: Duration = Duration::from_millis(50);
+const WORKER_POLL_SECS: f64 = 0.05;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -137,15 +138,15 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     search.next_scan = None;
-    let Some(root) = s.workspace.clone() else {
-        search.loading = false;
-        search.error = Some("Open a workspace to search notes".into());
-        return true;
+    let Some(snapshot) = s.index.snapshot() else {
+        search.next_scan = Some(clock + WORKER_POLL_SECS);
+        tx.wake_after(WORKER_POLL);
+        return false;
     };
     let query = s.launcher.query.text.trim().to_owned();
     let buffer = dirty_buffer(s);
     let search = &mut s.launcher.search;
-    match Job::start(move |stop| scan(&root, &query, buffer, tasks, stop)) {
+    match Job::start(move |stop| Ok(scan(&snapshot, &query, buffer, tasks, stop))) {
         Ok(worker) => {
             search.worker = Some(worker);
             tx.wake_after(WORKER_POLL);
@@ -167,62 +168,57 @@ pub fn dirty_buffer(s: &State) -> Option<(PathBuf, String)> {
 }
 
 fn scan(
-    root: &Path,
+    snapshot: &crate::index::Snapshot,
     query: &str,
     buffer: Option<(PathBuf, String)>,
     tasks: bool,
     stop: &AtomicBool,
-) -> io::Result<Results> {
-    let mut results = Results::default();
-    let mut paths = fs::scan_workspace_until(root, || stop.load(Ordering::Relaxed))?;
-    if let Some((path, _)) = &buffer {
-        // Prioritize the unsaved buffer, including when its file disappeared on disk.
-        paths.retain(|candidate| candidate != path);
-        paths.insert(0, path.clone());
+) -> Results {
+    let mut results = Results {
+        skipped: snapshot.unreadable.len(),
+        ..Default::default()
+    };
+    if let Some((path, text)) = &buffer
+        && !stop.load(Ordering::Relaxed)
+        && add_hits(&mut results, path, text, query, tasks)
+    {
+        return results;
     }
-    for path in paths {
+    for (path, note) in &snapshot.notes {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let source;
-        let text = if let Some((_, text)) = buffer.as_ref().filter(|(current, _)| *current == path)
-        {
-            text
-        } else {
-            source = match fs::read_markdown(root, &path) {
-                Ok(source) => source,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    results.skipped += 1;
-                    continue;
-                }
-            };
-            &source
-        };
-        let remaining = RESULT_LIMIT - results.hits.len();
-        let ranges = if tasks {
-            crate::tasks::open_markers(text, &path, query, remaining + 1)
-        } else {
-            insensitive_matches(text, query, remaining + 1)
-        };
-        if ranges.is_empty() {
+        if buffer.as_ref().is_some_and(|(current, _)| current == path) {
             continue;
         }
-        results.truncated = ranges.len() > remaining;
-        let fingerprint = blake3::hash(text.as_bytes());
-        for range in ranges.into_iter().take(remaining) {
-            results.hits.push(Hit {
-                path: path.clone(),
-                snippet: snippet(text, &range),
-                range,
-                fingerprint,
-            });
-        }
-        if results.truncated {
+        if add_hits(&mut results, path, &note.text, query, tasks) {
             break;
         }
     }
-    Ok(results)
+    results
+}
+
+fn add_hits(results: &mut Results, path: &Path, text: &str, query: &str, tasks: bool) -> bool {
+    let remaining = RESULT_LIMIT - results.hits.len();
+    let ranges = if tasks {
+        crate::tasks::open_markers(text, path, query, remaining + 1)
+    } else {
+        insensitive_matches(text, query, remaining + 1)
+    };
+    if ranges.is_empty() {
+        return false;
+    }
+    results.truncated = ranges.len() > remaining;
+    let fingerprint = blake3::hash(text.as_bytes());
+    for range in ranges.into_iter().take(remaining) {
+        results.hits.push(Hit {
+            path: path.to_path_buf(),
+            snippet: snippet(text, &range),
+            range,
+            fingerprint,
+        });
+    }
+    results.truncated
 }
 
 pub fn insensitive_matches(source: &str, query: &str, limit: usize) -> Vec<Range<usize>> {
@@ -303,38 +299,66 @@ mod tests {
 
     #[test]
     fn searches_unsaved_notes_and_sees_external_rename_edit_and_delete() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let original = root.join("old.md");
-        std::fs::write(&original, "Needle one").unwrap();
-        std::fs::write(root.join("current.md"), "only on disk").unwrap();
+        fn snapshot(entries: &[(&str, &str)]) -> crate::index::Snapshot {
+            crate::index::Snapshot {
+                notes: entries
+                    .iter()
+                    .map(|(path, text)| {
+                        (
+                            PathBuf::from(path),
+                            crate::index::Note {
+                                text: Arc::from(*text),
+                            },
+                        )
+                    })
+                    .collect(),
+                folders: Vec::new(),
+                unreadable: Vec::new(),
+            }
+        }
         let stop = AtomicBool::new(false);
         let buffer = Some(("current.md".into(), "Needle 🐦 unsaved".into()));
-        let found = scan(root, "needle", buffer.clone(), false, &stop).unwrap();
+        let found = scan(
+            &snapshot(&[("old.md", "Needle one"), ("current.md", "only on disk")]),
+            "needle",
+            buffer.clone(),
+            false,
+            &stop,
+        );
         assert_eq!(found.hits[0].path, Path::new("current.md"));
         assert_eq!(found.hits[0].snippet, "Needle 🐦 unsaved");
         assert_eq!(found.hits[1].path, Path::new("old.md"));
 
-        let renamed = root.join("new.md");
-        std::fs::rename(original, &renamed).unwrap();
         assert_eq!(
-            scan(root, "needle", None, false, &stop).unwrap().hits[0].path,
+            scan(
+                &snapshot(&[("new.md", "Needle one")]),
+                "needle",
+                None,
+                false,
+                &stop,
+            )
+            .hits[0]
+                .path,
             Path::new("new.md")
         );
-        std::fs::write(&renamed, "new text").unwrap();
-        assert_eq!(
-            scan(root, "needle", buffer, false, &stop)
-                .unwrap()
-                .hits
-                .len(),
-            1
+        let edited = scan(
+            &snapshot(&[("current.md", "only on disk"), ("new.md", "new text")]),
+            "needle",
+            buffer,
+            false,
+            &stop,
         );
-        std::fs::remove_file(renamed).unwrap();
+        assert_eq!(edited.hits.len(), 1);
         assert!(
-            scan(root, "new text", None, false, &stop)
-                .unwrap()
-                .hits
-                .is_empty()
+            scan(
+                &snapshot(&[("current.md", "only on disk")]),
+                "new text",
+                None,
+                false,
+                &stop,
+            )
+            .hits
+            .is_empty()
         );
     }
 

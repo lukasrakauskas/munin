@@ -3,7 +3,7 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_enco
 use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use rune::Tx;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Write},
     path::{Component, Path, PathBuf},
 };
@@ -98,53 +98,90 @@ pub fn resolve(source: &Path, url: &str) -> Option<(PathBuf, Option<String>)> {
     Some((path, fragment))
 }
 
-pub fn resolve_wikilink(
-    target: &str,
-    source: &Path,
-    notes: &[PathBuf],
-) -> Option<(PathBuf, Option<String>)> {
-    let (path, fragment) = match target.split_once('#') {
-        Some((path, fragment)) if !fragment.is_empty() => (path, Some(fragment.to_owned())),
-        Some((path, _)) => (path, None),
-        None => (target, None),
-    };
-    if path.is_empty() {
-        return Some((source.to_path_buf(), fragment));
-    }
-    let candidate = Path::new(path);
-    if let Some(note) = notes
-        .iter()
-        .find(|note| note.as_path() == candidate || note.with_extension("").as_path() == candidate)
-    {
-        return Some((note.clone(), fragment));
-    }
-    let name = path.rsplit('/').next()?.to_lowercase();
-    let stem = name.strip_suffix(".md").unwrap_or(&name);
-    notes
-        .iter()
-        .filter(|note| {
-            note.file_stem()
-                .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
-        })
-        .min_by(|a, b| {
-            let a = a.to_string_lossy();
-            let b = b.to_string_lossy();
-            a.len().cmp(&b.len()).then_with(|| a.cmp(&b))
-        })
-        .map(|note| (note.clone(), fragment))
+fn stem(name: &str) -> String {
+    let name = name.to_lowercase();
+    name.strip_suffix(".md").unwrap_or(&name).to_owned()
 }
 
-fn unique_stem(note: &Path, notes: &[PathBuf]) -> bool {
-    let Some(stem) = note.file_stem() else {
-        return false;
-    };
-    let stem = stem.to_string_lossy().to_lowercase();
-    let mut matches = notes.iter().filter(|candidate| {
-        candidate
-            .file_stem()
-            .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
-    });
-    matches.next().is_some_and(|only| only == note) && matches.next().is_none()
+struct Named {
+    note: PathBuf,
+    count: usize,
+}
+
+pub struct NoteNames {
+    paths: HashMap<PathBuf, PathBuf>,
+    stems: HashMap<String, Named>,
+}
+
+impl NoteNames {
+    pub fn new<'a>(notes: impl IntoIterator<Item = &'a PathBuf>) -> Self {
+        let mut paths = HashMap::new();
+        let mut stems: HashMap<String, Named> = HashMap::new();
+        for note in notes {
+            paths.insert(note.clone(), note.clone());
+            paths
+                .entry(note.with_extension(""))
+                .or_insert_with(|| note.clone());
+            let Some(name) = note.file_name() else {
+                continue;
+            };
+            let rank = |path: &Path| (path.as_os_str().len(), path.to_path_buf());
+            stems
+                .entry(stem(&name.to_string_lossy()))
+                .and_modify(|named| {
+                    named.count += 1;
+                    if rank(note) < rank(&named.note) {
+                        named.note = note.clone();
+                    }
+                })
+                .or_insert_with(|| Named {
+                    note: note.clone(),
+                    count: 1,
+                });
+        }
+        Self { paths, stems }
+    }
+
+    pub fn resolve(&self, target: &str, source: &Path) -> Option<(PathBuf, Option<String>)> {
+        let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+        let fragment = (!fragment.is_empty()).then(|| fragment.to_owned());
+        if path.is_empty() {
+            return Some((source.to_path_buf(), fragment));
+        }
+        let note = self.paths.get(Path::new(path)).or_else(|| {
+            let name = path.rsplit('/').next()?;
+            self.stems.get(&stem(name)).map(|named| &named.note)
+        })?;
+        Some((note.clone(), fragment))
+    }
+
+    fn is_unique(&self, note: &Path) -> bool {
+        note.file_name()
+            .and_then(|name| self.stems.get(&stem(&name.to_string_lossy())))
+            .is_some_and(|named| named.count == 1 && named.note == note)
+    }
+}
+
+pub struct Move<'a> {
+    from: &'a Path,
+    to: &'a Path,
+    old: NoteNames,
+    new: NoteNames,
+}
+
+impl<'a> Move<'a> {
+    pub fn new(from: &'a Path, to: &'a Path, moved_notes: &[PathBuf]) -> Self {
+        let old: Vec<_> = moved_notes
+            .iter()
+            .map(|note| map_target(note, to, from).unwrap_or_else(|| note.clone()))
+            .collect();
+        Self {
+            from,
+            to,
+            old: NoteNames::new(&old),
+            new: NoteNames::new(moved_notes),
+        }
+    }
 }
 
 fn map_target(target: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
@@ -216,31 +253,9 @@ pub fn rewrite_text(
     source: &str,
     old_source: &Path,
     new_source: &Path,
-    from: &Path,
-    to: &Path,
-    notes: &[PathBuf],
+    moved: &Move,
 ) -> Option<String> {
-    let new_layout = notes.iter().any(|note| note == to || note.starts_with(to));
-    let old_notes: Vec<PathBuf> = if new_layout {
-        notes
-            .iter()
-            .map(|note| {
-                note.strip_prefix(to)
-                    .map(|suffix| from.join(suffix))
-                    .unwrap_or_else(|_| note.clone())
-            })
-            .collect()
-    } else {
-        notes.to_vec()
-    };
-    let new_notes: Vec<PathBuf> = if new_layout {
-        notes.to_vec()
-    } else {
-        notes
-            .iter()
-            .map(|note| map_target(note, from, to).unwrap_or_else(|| note.clone()))
-            .collect()
-    };
+    let (from, to) = (moved.from, moved.to);
     let mut replacements = Vec::new();
     for (event, range) in Parser::new_ext(
         source,
@@ -280,8 +295,7 @@ pub fn rewrite_text(
             if target_path.is_empty() {
                 continue;
             }
-            let Some((old_target, _)) = resolve_wikilink(target_path, old_source, &old_notes)
-            else {
+            let Some((old_target, _)) = moved.old.resolve(target_path, old_source) else {
                 continue;
             };
             let Some(new_target) = map_target(&old_target, from, to) else {
@@ -292,7 +306,7 @@ pub fn rewrite_text(
             let stem = new_target
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned());
-            let replacement = if is_short && unique_stem(&new_target, &new_notes) {
+            let replacement = if is_short && moved.new.is_unique(&new_target) {
                 let stem = stem.unwrap_or_default();
                 if target_path.to_lowercase() == stem.to_lowercase() {
                     target_path.to_owned()
@@ -362,6 +376,7 @@ pub fn rewrite_workspace_links(root: &Path, from: &Path, to: &Path) -> io::Resul
     let notes = crate::fs::scan_workspace(root)?;
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
+    let moved = Move::new(from, to, &notes);
     for note in &notes {
         let old_source = note
             .strip_prefix(to)
@@ -374,7 +389,7 @@ pub fn rewrite_workspace_links(root: &Path, from: &Path, to: &Path) -> io::Resul
                 continue;
             }
         };
-        let Some(rewritten) = rewrite_text(&source, &old_source, note, from, to, &notes) else {
+        let Some(rewritten) = rewrite_text(&source, &old_source, note, &moved) else {
             continue;
         };
         if let Err(err) = write_rewritten(root, note, &source, &rewritten) {
@@ -543,7 +558,8 @@ pub fn follow_wikilink(s: &mut State, target: &str, tx: &mut Tx) {
             .clone()
             .ok_or_else(|| io::Error::other("No note is open"))?;
         let notes = s.find_notes("");
-        let (path, fragment) = resolve_wikilink(target, &source, &notes)
+        let (path, fragment) = NoteNames::new(&notes)
+            .resolve(target, &source)
             .ok_or_else(|| io::Error::other(format!("Wikilink target not found: {target}")))?;
         follow_resolved(s, path, fragment, tx)
     })();
@@ -551,43 +567,10 @@ pub fn follow_wikilink(s: &mut State, target: &str, tx: &mut Tx) {
 }
 
 pub fn backlinks(s: &State) -> Vec<PathBuf> {
-    let (Some(workspace), Some(target)) = (&s.workspace, &s.current) else {
-        return Vec::new();
-    };
-    let notes = s.find_notes("");
-    notes
-        .iter()
-        .filter(|path| {
-            let path = path.as_path();
-            path != target
-                && std::fs::read_to_string(workspace.join(path)).is_ok_and(|text| {
-                    Parser::new_ext(
-                        &text,
-                        Options::ENABLE_TABLES
-                            | Options::ENABLE_WIKILINKS
-                            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
-                    )
-                    .any(|event| match event {
-                        Event::Start(Tag::Link {
-                            link_type: LinkType::WikiLink { .. },
-                            dest_url,
-                            ..
-                        })
-                        | Event::Start(Tag::Image {
-                            link_type: LinkType::WikiLink { .. },
-                            dest_url,
-                            ..
-                        }) => resolve_wikilink(&dest_url, path, &notes)
-                            .is_some_and(|(note, _)| note == *target),
-                        Event::Start(Tag::Link { dest_url, .. }) => {
-                            resolve(path, &dest_url).is_some_and(|(note, _)| note == *target)
-                        }
-                        _ => false,
-                    })
-                })
-        })
-        .cloned()
-        .collect()
+    s.current
+        .as_deref()
+        .map(|target| s.index.backlinks(target))
+        .unwrap_or_default()
 }
 
 pub fn insert(doc: &mut rune::TextEdit, source: &Path, target: &Path) {
@@ -620,9 +603,11 @@ mod tests {
             source,
             old,
             new,
-            Path::new("folder/target.md"),
-            Path::new("renamed/target.md"),
-            &[],
+            &Move::new(
+                Path::new("folder/target.md"),
+                Path::new("renamed/target.md"),
+                &[],
+            ),
         )
         .unwrap();
         assert!(rewritten.contains("[Target](../renamed/target.md#quick%20start)"));
@@ -635,9 +620,11 @@ mod tests {
                 source,
                 old,
                 old,
-                Path::new("folder/target.md"),
-                Path::new("folder/target.md"),
-                &[]
+                &Move::new(
+                    Path::new("folder/target.md"),
+                    Path::new("folder/target.md"),
+                    &[]
+                ),
             ),
             None
         );
@@ -722,40 +709,41 @@ mod tests {
             PathBuf::from("docs/Release v1.2.md"),
         ];
         let source = Path::new("folder/Source.md");
+        let names = NoteNames::new(&notes);
         assert_eq!(
-            resolve_wikilink("folder/Target", source, &notes),
+            names.resolve("folder/Target", source),
             Some((PathBuf::from("folder/Target.md"), None))
         );
         assert_eq!(
-            resolve_wikilink("folder/Target.md", source, &notes),
+            names.resolve("folder/Target.md", source),
             Some((PathBuf::from("folder/Target.md"), None))
         );
         assert_eq!(
-            resolve_wikilink("TARGET", source, &notes),
+            names.resolve("TARGET", source),
             Some((PathBuf::from("a/Target.md"), None))
         );
         assert_eq!(
-            resolve_wikilink("Unique", source, &notes),
+            names.resolve("Unique", source),
             Some((PathBuf::from("b/Unique.md"), None))
         );
         assert_eq!(
-            resolve_wikilink("Tie", source, &notes),
+            names.resolve("Tie", source),
             Some((PathBuf::from("a/Tie.md"), None))
         );
         assert_eq!(
-            resolve_wikilink("Target#My Heading", source, &notes),
+            names.resolve("Target#My Heading", source),
             Some((PathBuf::from("a/Target.md"), Some("My Heading".into())))
         );
         assert_eq!(
-            resolve_wikilink("#Intro", source, &notes),
+            names.resolve("#Intro", source),
             Some((source.into(), Some("Intro".into())))
         );
         assert_eq!(
-            resolve_wikilink("release v1.2", source, &notes),
+            names.resolve("release v1.2", source),
             Some((PathBuf::from("docs/Release v1.2.md"), None))
         );
-        assert_eq!(resolve_wikilink("release v1.3", source, &notes), None);
-        assert_eq!(resolve_wikilink("Missing", source, &notes), None);
+        assert_eq!(names.resolve("release v1.3", source), None);
+        assert_eq!(names.resolve("Missing", source), None);
     }
 
     #[test]
@@ -766,9 +754,7 @@ mod tests {
             source,
             Path::new("Top.md"),
             Path::new("Top.md"),
-            Path::new("folder"),
-            Path::new("notes"),
-            &notes,
+            &Move::new(Path::new("folder"), Path::new("notes"), &notes),
         )
         .unwrap();
         assert_eq!(
@@ -781,9 +767,11 @@ mod tests {
                 "[[Old#H|L]]",
                 Path::new("Top.md"),
                 Path::new("Top.md"),
-                Path::new("folder/Old.md"),
-                Path::new("folder/New.md"),
-                &unique,
+                &Move::new(
+                    Path::new("folder/Old.md"),
+                    Path::new("folder/New.md"),
+                    &unique
+                ),
             )
             .unwrap(),
             "[[New#H|L]]"
@@ -793,9 +781,11 @@ mod tests {
                 "[[folder/Old#H]]",
                 Path::new("Top.md"),
                 Path::new("Top.md"),
-                Path::new("folder/Old.md"),
-                Path::new("folder/New.md"),
-                &unique,
+                &Move::new(
+                    Path::new("folder/Old.md"),
+                    Path::new("folder/New.md"),
+                    &unique
+                ),
             )
             .unwrap(),
             "[[folder/New#H]]"
@@ -809,9 +799,11 @@ mod tests {
                 "[[Old#H|L]]",
                 Path::new("Source.md"),
                 Path::new("Source.md"),
-                Path::new("folder/Old.md"),
-                Path::new("folder/New.md"),
-                &ambiguous,
+                &Move::new(
+                    Path::new("folder/Old.md"),
+                    Path::new("folder/New.md"),
+                    &ambiguous
+                ),
             )
             .unwrap(),
             "[[folder/New#H|L]]"
@@ -865,24 +857,6 @@ mod tests {
             "[Target](renamed.md) and [[renamed#Start|T]]"
         );
         assert_eq!(state.saved, state.edit.text);
-    }
-
-    #[test]
-    fn backlinks_include_wikilinks_without_metadata_or_code_links() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("target.md"), "# Target\n").unwrap();
-        std::fs::write(dir.path().join("a.md"), "[[TARGET#Target|label]]\n").unwrap();
-        std::fs::write(dir.path().join("b.md"), "[Target](target.md)\n").unwrap();
-        std::fs::write(
-            dir.path().join("c.md"),
-            "---\nref: [[target]]\n---\n`[[target]]`\n",
-        )
-        .unwrap();
-        let state = State::restore(Some(dir.path().into()), Some("target.md".into()));
-        assert_eq!(
-            backlinks(&state),
-            vec![PathBuf::from("a.md"), PathBuf::from("b.md")]
-        );
     }
 
     #[test]

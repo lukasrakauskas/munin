@@ -69,6 +69,10 @@ impl Navigation {
         self.offset = Live::new(0.0);
     }
 
+    pub fn offset(&self) -> f32 {
+        self.offset.get()
+    }
+
     pub fn watch_scroll(&self, viewport: El) -> El {
         let offset = self.offset.clone();
         viewport.on_scroll_offset(move |position| {

@@ -29,7 +29,7 @@ pub struct Launcher {
     pub scope: Scope,
     pub query: TextEdit,
     pub active: usize,
-    files: Option<Vec<PathBuf>>,
+    pub(crate) files: Option<Vec<PathBuf>>,
     pub search: Search,
     pub replace: crate::replace::Replace,
 }
@@ -63,7 +63,7 @@ pub fn open(s: &mut State, scope: Scope) {
     s.sync.name_input.focused = false;
     s.sync.pair_input.focused = false;
     let files = match scope {
-        Scope::Backlinks => Some(crate::links::backlinks(s)),
+        Scope::Backlinks => None,
         Scope::All | Scope::Files | Scope::Link => Some(s.find_notes("")),
         _ => None,
     };
@@ -194,7 +194,11 @@ pub fn results(s: &State) -> Vec<ResultRow> {
     }
     let mut out = Vec::new();
     if scope != Scope::Actions {
-        let mut files = s.launcher.files.as_deref().unwrap_or_default().to_vec();
+        let mut files = if scope == Scope::Backlinks {
+            crate::links::backlinks(s)
+        } else {
+            s.launcher.files.as_deref().unwrap_or_default().to_vec()
+        };
         files.sort_by_key(|p| {
             (
                 s.recents.iter().position(|r| r == p).unwrap_or(usize::MAX),
@@ -509,6 +513,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 Scope::Tasks if s.launcher.search.loading => "Finding open tasks…",
                 Scope::Tasks if s.launcher.search.error.is_some() => "Tasks unavailable",
                 Scope::Tasks => "No matching open tasks",
+                Scope::Backlinks if s.index.snapshot().is_none() => "Finding backlinks…",
                 Scope::Backlinks => "No matching backlinks",
                 Scope::Link => "No matching notes",
                 Scope::Outline => "No matching headings",

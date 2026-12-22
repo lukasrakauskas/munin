@@ -338,7 +338,7 @@ pub struct Cleanup {
 
 pub fn unused(root: &Path) -> io::Result<Vec<(String, u64)>> {
     let mut used = BTreeSet::new();
-    for note in crate::fs::scan_workspace(root)? {
+    for note in crate::fs::scan_workspace_all(root)? {
         let markdown = crate::fs::read_markdown(root, &note)?;
         used.extend(references(&note, &markdown).map(|(_, key)| key));
     }
@@ -549,6 +549,21 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn cleanup_keeps_images_used_by_notes_in_ignored_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let (key, bytes) = test_png(64);
+        install(root.path(), &key, &bytes).unwrap();
+        assert_eq!(unused(root.path()).unwrap().len(), 1);
+        fs::create_dir(root.path().join("vendor")).unwrap();
+        fs::write(
+            root.path().join("vendor/note.md"),
+            format!("![Image](../{DIR}/{key})"),
+        )
+        .unwrap();
+        assert!(unused(root.path()).unwrap().is_empty());
+    }
+
     #[test]
     fn refuses_attachment_directory_symlinks() {
         let root = tempfile::tempdir().unwrap();

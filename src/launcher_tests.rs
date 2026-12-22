@@ -205,6 +205,16 @@ fn palette_caches_files_until_reopened_and_disabled_actions_do_nothing() {
     type_text(&mut rt, "newly");
     assert!(crate::launcher::results(&rt.state).is_empty());
     key(&mut rt, rune::Key::Escape);
+    for _ in 0..200 {
+        if rt.state.index.snapshot().is_some_and(|snapshot| {
+            snapshot
+                .notes
+                .contains_key(std::path::Path::new("newly-created.md"))
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     chord(&mut rt, 'o', false);
     type_text(&mut rt, "newly");
     assert_eq!(crate::launcher::results(&rt.state).len(), 1);
@@ -256,6 +266,17 @@ fn workspace_search_finds_dirty_and_disk_matches_and_jumps_with_enter() {
         "# Journal\n\nSecond paragraph contains Žąsis here\n",
     )
     .unwrap();
+    for _ in 0..200 {
+        if rt.state.index.snapshot().is_some_and(|snapshot| {
+            snapshot
+                .notes
+                .get(std::path::Path::new("Project Journal.md"))
+                .is_some_and(|note| note.text.contains("Žąsis here"))
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     rt.poll = Some(crate::search::poll);
     rt.update(|s, _| s.edit.replace_text("draft ŽĄSIS"));
     chord(&mut rt, 'f', true);

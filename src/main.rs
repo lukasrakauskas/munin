@@ -10,6 +10,7 @@ mod frontmatter;
 mod fs;
 mod history;
 mod history_ui;
+mod index;
 mod launcher;
 #[cfg(test)]
 mod launcher_tests;
@@ -96,6 +97,10 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
                 next.sidebar = s.sidebar;
                 let _ = s.recovery.flush();
                 next.recovery = std::mem::take(&mut s.recovery);
+                next.attachment_preview = std::mem::take(&mut s.attachment_preview);
+                if let Some(waker) = s.index.waker() {
+                    next.index.setup(waker);
+                }
                 *s = next;
                 remember(s);
             }
@@ -241,18 +246,31 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         false
     };
     let sync_changed = sync_changed || was_conflicted != s.recovery.conflict;
+    let index_changed = index::poll(s, tx);
     let search_changed = search::poll(s, clock, tx);
     let replace_changed = replace::poll(s, tx);
     if s.sync.enabled() {
-        return recovery_changed || sync_changed || search_changed || replace_changed;
+        return recovery_changed
+            || sync_changed
+            || index_changed
+            || search_changed
+            || replace_changed;
     }
     let Some(when) = s.changed_at else {
-        return recovery_changed || sync_changed || search_changed || replace_changed;
+        return recovery_changed
+            || sync_changed
+            || index_changed
+            || search_changed
+            || replace_changed;
     };
     let delay = Duration::from_millis(700);
     if when.elapsed() < delay {
         tx.wake_after(delay - when.elapsed());
-        return recovery_changed || sync_changed || search_changed || replace_changed;
+        return recovery_changed
+            || sync_changed
+            || index_changed
+            || search_changed
+            || replace_changed;
     }
     s.changed_at = None;
     let r = s.save();
@@ -268,6 +286,7 @@ fn main() {
         poll: Some(poll),
         setup: Some(|s, waker| {
             s.recovery.setup(waker.clone());
+            s.index.setup(waker.clone());
             s.attachment_preview.setup(waker);
         }),
         ..AppSpec::new("Munin", (1000.0, 700.0), init, view)

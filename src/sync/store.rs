@@ -317,7 +317,7 @@ impl Store {
         }
     }
     fn read_disk(&mut self, reread: bool) -> io::Result<DiskContents> {
-        let files = crate::fs::scan_workspace(&self.root)?;
+        let files = crate::fs::scan_workspace_all(&self.root)?;
         if files.len() > MAX_NOTES {
             return Err(err("Sync supports at most 10,000 Markdown notes"));
         }
