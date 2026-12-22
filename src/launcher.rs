@@ -9,7 +9,7 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput, glyphs};
 use std::{ops::Range, path::PathBuf};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
     #[default]
     All,
@@ -22,6 +22,8 @@ pub enum Scope {
     Workspace,
     Tasks,
     Replace,
+    Tags,
+    Tagged,
 }
 #[derive(Default)]
 pub struct Launcher {
@@ -30,6 +32,7 @@ pub struct Launcher {
     pub query: TextEdit,
     pub active: usize,
     pub(crate) files: Option<Vec<PathBuf>>,
+    pub tag: String,
     pub search: Search,
     pub replace: crate::replace::Replace,
 }
@@ -40,6 +43,7 @@ pub enum Target {
     Match(Range<usize>),
     Link(PathBuf),
     Heading(usize),
+    Tag(String),
     WorkspaceMatch(Hit),
 }
 #[derive(Clone)]
@@ -63,7 +67,7 @@ pub fn open(s: &mut State, scope: Scope) {
     s.sync.name_input.focused = false;
     s.sync.pair_input.focused = false;
     let files = match scope {
-        Scope::Backlinks => None,
+        Scope::Backlinks | Scope::Tags | Scope::Tagged => None,
         Scope::All | Scope::Files | Scope::Link => Some(s.find_notes("")),
         _ => None,
     };
@@ -75,12 +79,17 @@ pub fn open(s: &mut State, scope: Scope) {
         query,
         active: 0,
         files,
+        tag: String::new(),
         search: Search::default(),
         replace: crate::replace::Replace::default(),
     };
     if scope == Scope::Replace {
         s.launcher.replace.set_find("");
     }
+}
+pub fn open_tag(s: &mut State, tag: &str) {
+    open(s, Scope::Tagged);
+    s.launcher.tag = tag.to_owned();
 }
 pub fn close(s: &mut State) {
     s.launcher.open = false;
@@ -192,10 +201,35 @@ pub fn results(s: &State) -> Vec<ResultRow> {
             })
             .collect();
     }
+    if scope == Scope::Tags {
+        let mut rows: Vec<ResultRow> = s
+            .index
+            .tags()
+            .into_iter()
+            .filter_map(|(tag, count)| {
+                let score = fuzzy(query, &tag)?;
+                Some(ResultRow {
+                    title: tag.clone(),
+                    detail: format!("{count} note{}", if count == 1 { "" } else { "s" }),
+                    hint: "↵".into(),
+                    target: Target::Tag(tag),
+                    enabled: true,
+                    score,
+                })
+            })
+            .collect();
+        if !query.is_empty() {
+            rows.sort_by_key(|row| std::cmp::Reverse(row.score));
+        }
+        rows.truncate(search::RESULT_LIMIT);
+        return rows;
+    }
     let mut out = Vec::new();
     if scope != Scope::Actions {
         let mut files = if scope == Scope::Backlinks {
             crate::links::backlinks(s)
+        } else if scope == Scope::Tagged {
+            s.index.tagged(&s.launcher.tag)
         } else {
             s.launcher.files.as_deref().unwrap_or_default().to_vec()
         };
@@ -212,6 +246,7 @@ pub fn results(s: &State) -> Vec<ResultRow> {
                     title: name,
                     detail: match scope {
                         Scope::Backlinks => "Links to this note",
+                        Scope::Tagged => "Tagged note",
                         Scope::Link => "Insert relative Markdown link",
                         _ => "Markdown note",
                     }
@@ -303,6 +338,15 @@ pub(crate) fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
             commands::dispatch(s, action, tx);
         }
         Target::Match(range) => jump(s, range, tx),
+        Target::Tag(tag) => {
+            s.launcher.scope = Scope::Tagged;
+            s.launcher.tag = tag;
+            s.launcher.query = TextEdit::new("");
+            s.launcher.query.focused = true;
+            s.launcher.active = 0;
+            s.launcher.search = Search::default();
+            tx.scroll_to_y("palette-results", 0.0);
+        }
         Target::WorkspaceMatch(hit) => {
             if let Err(error) = open_hit(s, &hit) {
                 s.error = Some(error.to_string());
@@ -395,6 +439,8 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
         Scope::Outline => ("Note outline", "Filter headings…"),
         Scope::Workspace => ("Search workspace", "Search text across notes…"),
         Scope::Tasks => ("Workspace tasks", "Filter open tasks by text or path…"),
+        Scope::Tags => ("Tags", "Filter tags…"),
+        Scope::Tagged => ("Tagged notes", "Filter tagged notes…"),
         _ => (
             "Jump to anything",
             "Search notes or actions…  > commands  / files",
@@ -515,6 +561,10 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                 Scope::Tasks => "No matching open tasks",
                 Scope::Backlinks if s.index.snapshot().is_none() => "Finding backlinks…",
                 Scope::Backlinks => "No matching backlinks",
+                Scope::Tags if s.index.snapshot().is_none() => "Finding tags…",
+                Scope::Tags => "No matching tags",
+                Scope::Tagged if s.index.snapshot().is_none() => "Finding tagged notes…",
+                Scope::Tagged => "No notes with this tag",
                 Scope::Link => "No matching notes",
                 Scope::Outline => "No matching headings",
                 _ => "No matching files or actions",
@@ -659,6 +709,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn fuzzy_subsequence_and_unicode_search_ranges() {
         assert!(fuzzy("prjr", "Project Journal.md").is_some());
@@ -668,5 +719,98 @@ mod tests {
             vec![0..7, 8..15]
         );
         assert_eq!(search::insensitive_matches("İdea", "i", 20), vec![0..2]);
+    }
+
+    #[test]
+    fn tag_launcher_filters_lists_tagged_notes_and_opens_a_note() {
+        use rune::{Env, Runtime};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"), "---\ntags: [work, alpha]\n---\n\nBody\n").unwrap();
+        std::fs::write(root.join("b.md"), "#work #work/client\n").unwrap();
+        std::fs::write(root.join("c.md"), "plain\n").unwrap();
+        let state = State::restore(Some(root.into()), Some("c.md".into()));
+        let mut rt = Runtime::new(
+            state,
+            crate::view,
+            (1000.0, 700.0),
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        rt.frame(0.1);
+        for _ in 0..400 {
+            if rt.state.index.tags().len() == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.frame(0.05);
+        }
+        assert_eq!(
+            rt.state.index.tags(),
+            vec![
+                ("work".into(), 2),
+                ("alpha".into(), 1),
+                ("work/client".into(), 1),
+            ]
+        );
+        rt.update(|s, _| open(s, Scope::Tags));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            s.launcher.query = TextEdit::new("wrk");
+            s.launcher.query.focused = true;
+            s.launcher.active = 0;
+        });
+        rt.frame(0.0);
+        let rows = results(&rt.state);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["work", "work/client"]
+        );
+        rt.update(|s, _| {
+            s.launcher.query = TextEdit::new("");
+            s.launcher.query.focused = true;
+            s.launcher.active = 0;
+        });
+        rt.frame(0.1);
+        rt.update(|s, tx| choose(s, 0, tx));
+        rt.frame(0.0);
+        assert_eq!(rt.state.launcher.scope, Scope::Tagged);
+        assert_eq!(rt.state.launcher.tag, "work");
+        assert_eq!(
+            results(&rt.state)
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a.md", "b.md"]
+        );
+        rt.update(|s, tx| choose(s, 0, tx));
+        rt.frame(0.0);
+        assert!(!rt.state.launcher.open);
+        assert_eq!(
+            rt.state.current.as_deref(),
+            Some(std::path::Path::new("a.md"))
+        );
+        rt.update(|s, _| open_tag(s, "work/client"));
+        rt.frame(0.0);
+        assert!(rt.state.launcher.open);
+        assert_eq!(rt.state.launcher.scope, Scope::Tagged);
+        assert_eq!(
+            results(&rt.state)
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b.md"]
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: Default::default(),
+        });
+        rt.frame(0.0);
+        assert!(!rt.state.launcher.open);
     }
 }

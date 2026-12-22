@@ -31,11 +31,19 @@ pub struct Snapshot {
 }
 
 type Backlinks = BTreeMap<PathBuf, Vec<PathBuf>>;
+type Tags = BTreeMap<String, TagEntry>;
+
+#[derive(Clone)]
+struct TagEntry {
+    name: String,
+    notes: Vec<PathBuf>,
+}
 
 #[derive(Default)]
 struct Published {
     snapshot: Option<Arc<Snapshot>>,
     backlinks: Backlinks,
+    tags: Tags,
     version: u64,
 }
 
@@ -123,6 +131,35 @@ impl Index {
         let published = self.shared.published.lock().unwrap();
         published.backlinks.get(target).cloned().unwrap_or_default()
     }
+
+    pub fn tags(&self) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = {
+            let published = self.shared.published.lock().unwrap();
+            published
+                .tags
+                .values()
+                .map(|entry| (entry.name.clone(), entry.notes.len()))
+                .collect()
+        };
+        out.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        out
+    }
+
+    pub fn tagged(&self, tag: &str) -> Vec<PathBuf> {
+        let query = tag.trim_start_matches('#').to_lowercase();
+        let prefix = format!("{query}/");
+        let published = self.shared.published.lock().unwrap();
+        let mut notes = std::collections::BTreeSet::new();
+        for (key, entry) in &published.tags {
+            if key == &query || key.starts_with(&prefix) {
+                notes.extend(entry.notes.iter().cloned());
+            }
+        }
+        notes.into_iter().collect()
+    }
 }
 
 impl Drop for Index {
@@ -148,6 +185,7 @@ struct Cached {
     len: u64,
     text: Arc<str>,
     links: Vec<Target>,
+    tags: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -241,9 +279,13 @@ fn scan_and_publish(
     };
     let wake = {
         let mut published = shared.published.lock().unwrap();
-        let (snapshot, backlinks) = match (built, published.snapshot.as_deref()) {
+        let (snapshot, backlinks, tags) = match (built, published.snapshot.as_deref()) {
             (Some(built), _) => built,
-            (None, Some(last)) => (last.clone(), published.backlinks.clone()),
+            (None, Some(last)) => (
+                last.clone(),
+                published.backlinks.clone(),
+                published.tags.clone(),
+            ),
             (None, None) => Default::default(),
         };
         if published.snapshot.as_deref() == Some(&snapshot) {
@@ -253,6 +295,7 @@ fn scan_and_publish(
         } else {
             published.snapshot = Some(Arc::new(snapshot));
             published.backlinks = backlinks;
+            published.tags = tags;
             published.version = version;
             true
         }
@@ -267,12 +310,13 @@ fn build_snapshot(
     root: &Path,
     cache: &mut BTreeMap<PathBuf, Cached>,
     stop: &AtomicBool,
-) -> io::Result<(Snapshot, Backlinks)> {
+) -> io::Result<(Snapshot, Backlinks, Tags)> {
     let files = crate::fs::scan_workspace_until(root, || stop.load(Ordering::Relaxed))?;
     let mut folders = Vec::new();
     collect_folders(root, Path::new(""), &mut folders, stop);
     let mut notes = BTreeMap::new();
     let mut links = Vec::new();
+    let mut tags: Tags = Tags::new();
     let mut unreadable = Vec::new();
     for path in files {
         if stop.load(Ordering::Relaxed) {
@@ -293,9 +337,15 @@ fn build_snapshot(
             cache
                 .get(&path)
                 .filter(|cached| cached.modified == modified && cached.len == len)
-                .map(|cached| (cached.text.clone(), cached.links.clone()))
+                .map(|cached| {
+                    (
+                        cached.text.clone(),
+                        cached.links.clone(),
+                        cached.tags.clone(),
+                    )
+                })
         });
-        let (text, out_links) = if let Some(cached) = cached {
+        let (text, out_links, note_tags) = if let Some(cached) = cached {
             cached
         } else {
             let text = match std::fs::read_to_string(&full) {
@@ -309,6 +359,7 @@ fn build_snapshot(
             };
             let text: Arc<str> = text.into();
             let out_links = outgoing_links(&path, &text);
+            let note_tags = crate::tags::all(&text);
             if let Some(modified) = modified {
                 cache.insert(
                     path.clone(),
@@ -317,15 +368,25 @@ fn build_snapshot(
                         len,
                         text: text.clone(),
                         links: out_links.clone(),
+                        tags: note_tags.clone(),
                     },
                 );
             } else {
                 cache.remove(&path);
             }
-            (text, out_links)
+            (text, out_links, note_tags)
         };
         notes.insert(path.clone(), Note { text });
-        links.push((path, out_links));
+        links.push((path.clone(), out_links));
+        for tag in note_tags {
+            let entry = tags.entry(tag.to_lowercase()).or_insert_with(|| TagEntry {
+                name: tag.clone(),
+                notes: Vec::new(),
+            });
+            if entry.notes.last() != Some(&path) {
+                entry.notes.push(path.clone());
+            }
+        }
     }
     cache.retain(|path, _| notes.contains_key(path));
     folders.sort();
@@ -355,6 +416,7 @@ fn build_snapshot(
             unreadable,
         },
         backlinks,
+        tags,
     ))
 }
 
@@ -591,6 +653,46 @@ mod tests {
             index.backlinks(Path::new("target.md")),
             vec![PathBuf::from("a.md"), PathBuf::from("b.md")]
         );
+    }
+
+    #[test]
+    fn tags_merge_case_insensitively_and_lookup_nested_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("a.md", "#work\n"),
+            ("b.md", "#work/client\n"),
+            ("c.md", "#Work/Client/Deep\n"),
+            ("d.md", "#workshop\n"),
+            ("e.md", "---\ntags: [WORK, Tag]\n---\n\n#tag\n"),
+        ] {
+            std::fs::write(dir.path().join(path), text).unwrap();
+        }
+        let index = Index::start(dir.path());
+        wait_until(|| !index.tags().is_empty());
+        assert_eq!(
+            index.tags(),
+            vec![
+                ("work".into(), 2),
+                ("Tag".into(), 1),
+                ("work/client".into(), 1),
+                ("Work/Client/Deep".into(), 1),
+                ("workshop".into(), 1),
+            ]
+        );
+        assert_eq!(
+            index.tagged("WORK"),
+            vec![
+                PathBuf::from("a.md"),
+                PathBuf::from("b.md"),
+                PathBuf::from("c.md"),
+                PathBuf::from("e.md"),
+            ]
+        );
+        assert_eq!(
+            index.tagged("work/client"),
+            vec![PathBuf::from("b.md"), PathBuf::from("c.md")]
+        );
+        assert_eq!(index.tagged("missing"), Vec::<PathBuf>::new());
     }
 
     #[test]

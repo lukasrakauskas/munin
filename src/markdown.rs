@@ -105,12 +105,18 @@ fn frontmatter_view(source: &str, k: &Kit) -> El {
             .child(text(key).font(k.ty.small).color(k.c.text_muted));
         if is_tags {
             for tag in values {
+                let pressed = tag.clone();
                 line = line.child(
                     row()
                         .px(7.0)
                         .py(2.0)
                         .radius(6.0)
                         .fill(k.alpha(k.c.text_base, 0.07))
+                        .role("button")
+                        .label(format!("Find notes tagged {tag}"))
+                        .on_press(move |s: &mut crate::state::State| {
+                            crate::launcher::open_tag(s, &pressed)
+                        })
                         .child(text(tag).font(k.ty.small).color(k.c.text_base)),
                 );
             }
@@ -220,6 +226,49 @@ mod tests {
                     && source.is_char_boundary(s.end as usize))
         );
     }
+    #[test]
+    fn front_matter_tag_chip_opens_tagged_launcher_without_editing_block() {
+        use rune::{Env, Runtime};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("note.md"),
+            "---\ntags: [one, \"#two\"]\n---\n\nBody\n",
+        )
+        .unwrap();
+        let state = crate::state::State::restore(Some(dir.path().into()), Some("note.md".into()));
+        let mut rt = Runtime::new(
+            state,
+            crate::view,
+            (1000.0, 700.0),
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        rt.frame(0.1);
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "button" && e.label.as_deref() == Some("Find notes tagged one"))
+            .expect("tag chip button");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Find notes tagged two"))
+        );
+        let x = button.rect[0] + button.rect[2] / 2.0;
+        let y = button.rect[1] + button.rect[3] / 2.0;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert!(rt.state.launcher.open);
+        assert_eq!(rt.state.launcher.scope, crate::launcher::Scope::Tagged);
+        assert_eq!(rt.state.launcher.tag, "one");
+        assert!(rt.state.live.range.is_none());
+    }
+
     #[test]
     fn source_headings_have_hierarchy_but_code_stays_literal() {
         let source = "# First\n\n### Third\n\n```md\n**not bold**\n# not a heading\n```\n";

@@ -30,6 +30,7 @@ mod state;
 mod sync;
 #[cfg(test)]
 mod sync_ui_tests;
+mod tags;
 mod tasks;
 mod theme;
 mod ui;

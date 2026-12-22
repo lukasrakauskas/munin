@@ -23,6 +23,7 @@ pub enum Action {
     Find,
     SearchWorkspace,
     WorkspaceTasks,
+    FindByTag,
     ReplaceWorkspace,
     Sidebar,
     Close,
@@ -84,6 +85,7 @@ impl Command {
             | Action::Refresh
             | Action::SearchWorkspace
             | Action::WorkspaceTasks
+            | Action::FindByTag
             | Action::RecentlyDeleted
             | Action::ReplaceWorkspace
             | Action::DailyNote
@@ -157,6 +159,12 @@ pub fn registry() -> Vec<Command> {
             "Workspace tasks",
             None,
             "open checkboxes todo checklist",
+        ),
+        (
+            FindByTag,
+            "Find by tag…",
+            None,
+            "tags hashtag label search filter notes",
         ),
         (
             ReplaceWorkspace,
@@ -465,6 +473,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             launcher::open(s, Scope::Tasks);
             s.launcher.search.schedule("", true, tx);
         }
+        FindByTag => launcher::open(s, Scope::Tags),
         ReplaceWorkspace => launcher::open(s, Scope::Replace),
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
