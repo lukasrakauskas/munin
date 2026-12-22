@@ -1,6 +1,6 @@
 use crate::{live, state::State};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use rune::Tx;
 use std::{
     collections::HashSet,
@@ -98,6 +98,55 @@ pub fn resolve(source: &Path, url: &str) -> Option<(PathBuf, Option<String>)> {
     Some((path, fragment))
 }
 
+pub fn resolve_wikilink(
+    target: &str,
+    source: &Path,
+    notes: &[PathBuf],
+) -> Option<(PathBuf, Option<String>)> {
+    let (path, fragment) = match target.split_once('#') {
+        Some((path, fragment)) if !fragment.is_empty() => (path, Some(fragment.to_owned())),
+        Some((path, _)) => (path, None),
+        None => (target, None),
+    };
+    if path.is_empty() {
+        return Some((source.to_path_buf(), fragment));
+    }
+    let candidate = Path::new(path);
+    if let Some(note) = notes
+        .iter()
+        .find(|note| note.as_path() == candidate || note.with_extension("").as_path() == candidate)
+    {
+        return Some((note.clone(), fragment));
+    }
+    let name = path.rsplit('/').next()?.to_lowercase();
+    let stem = name.strip_suffix(".md").unwrap_or(&name);
+    notes
+        .iter()
+        .filter(|note| {
+            note.file_stem()
+                .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+        })
+        .min_by(|a, b| {
+            let a = a.to_string_lossy();
+            let b = b.to_string_lossy();
+            a.len().cmp(&b.len()).then_with(|| a.cmp(&b))
+        })
+        .map(|note| (note.clone(), fragment))
+}
+
+fn unique_stem(note: &Path, notes: &[PathBuf]) -> bool {
+    let Some(stem) = note.file_stem() else {
+        return false;
+    };
+    let stem = stem.to_string_lossy().to_lowercase();
+    let mut matches = notes.iter().filter(|candidate| {
+        candidate
+            .file_stem()
+            .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+    });
+    matches.next().is_some_and(|only| only == note) && matches.next().is_none()
+}
+
 fn map_target(target: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     if target == from {
         return Some(to.to_path_buf());
@@ -169,18 +218,103 @@ pub fn rewrite_text(
     new_source: &Path,
     from: &Path,
     to: &Path,
+    notes: &[PathBuf],
 ) -> Option<String> {
+    let new_layout = notes.iter().any(|note| note == to || note.starts_with(to));
+    let old_notes: Vec<PathBuf> = if new_layout {
+        notes
+            .iter()
+            .map(|note| {
+                note.strip_prefix(to)
+                    .map(|suffix| from.join(suffix))
+                    .unwrap_or_else(|_| note.clone())
+            })
+            .collect()
+    } else {
+        notes.to_vec()
+    };
+    let new_notes: Vec<PathBuf> = if new_layout {
+        notes.to_vec()
+    } else {
+        notes
+            .iter()
+            .map(|note| map_target(note, from, to).unwrap_or_else(|| note.clone()))
+            .collect()
+    };
     let mut replacements = Vec::new();
     for (event, range) in Parser::new_ext(
         source,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+        Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_WIKILINKS
+            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
     )
     .into_offset_iter()
     {
-        if !matches!(
-            event,
-            Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. })
-        ) {
+        let link_type = match &event {
+            Event::Start(Tag::Link { link_type, .. })
+            | Event::Start(Tag::Image { link_type, .. }) => link_type,
+            _ => continue,
+        };
+        if matches!(link_type, LinkType::WikiLink { .. }) {
+            let Some(raw) = source.get(range.clone()) else {
+                continue;
+            };
+            let (open, close) = if range.start < range.end && source.as_bytes()[range.start] == b'!'
+            {
+                ("![[", "]]")
+            } else {
+                ("[[", "]]")
+            };
+            let Some(inner) = raw.strip_prefix(open).and_then(|s| s.strip_suffix(close)) else {
+                continue;
+            };
+            let (target_and_fragment, label) = match inner.split_once('|') {
+                Some((target, label)) => (target, Some(label)),
+                None => (inner, None),
+            };
+            let (target_path, fragment) = match target_and_fragment.split_once('#') {
+                Some((path, fragment)) => (path, Some(fragment)),
+                None => (target_and_fragment, None),
+            };
+            if target_path.is_empty() {
+                continue;
+            }
+            let Some((old_target, _)) = resolve_wikilink(target_path, old_source, &old_notes)
+            else {
+                continue;
+            };
+            let Some(new_target) = map_target(&old_target, from, to) else {
+                continue;
+            };
+            let is_short =
+                !target_path.contains('/') && !target_path.to_lowercase().ends_with(".md");
+            let stem = new_target
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned());
+            let replacement = if is_short && unique_stem(&new_target, &new_notes) {
+                let stem = stem.unwrap_or_default();
+                if target_path.to_lowercase() == stem.to_lowercase() {
+                    target_path.to_owned()
+                } else {
+                    stem
+                }
+            } else {
+                new_target.with_extension("").to_string_lossy().into_owned()
+            };
+            let mut new_inner = replacement;
+            if let Some(fragment) = fragment {
+                new_inner.push('#');
+                new_inner.push_str(fragment);
+            }
+            if let Some(label) = label {
+                new_inner.push('|');
+                new_inner.push_str(label);
+            }
+            let rewritten = format!("{open}{new_inner}{close}");
+            if rewritten != raw {
+                replacements.push((range, rewritten));
+            }
             continue;
         }
         let Some(span) = destination_span(source, range) else {
@@ -222,21 +356,34 @@ fn write_rewritten(root: &Path, note: &Path, old: &str, new: &str) -> io::Result
     )
 }
 
-pub fn rewrite_workspace_links(root: &Path, from: &Path, to: &Path) -> io::Result<Vec<PathBuf>> {
+pub type RewriteResult = (Vec<PathBuf>, Vec<(PathBuf, String)>);
+
+pub fn rewrite_workspace_links(root: &Path, from: &Path, to: &Path) -> io::Result<RewriteResult> {
+    let notes = crate::fs::scan_workspace(root)?;
     let mut changed = Vec::new();
-    for note in crate::fs::scan_workspace(root)? {
+    let mut skipped = Vec::new();
+    for note in &notes {
         let old_source = note
             .strip_prefix(to)
             .map(|suffix| from.join(suffix))
             .unwrap_or_else(|_| note.clone());
-        let source = crate::fs::read_markdown(root, &note)?;
-        let Some(rewritten) = rewrite_text(&source, &old_source, &note, from, to) else {
+        let source = match crate::fs::read_markdown(root, note) {
+            Ok(source) => source,
+            Err(err) => {
+                skipped.push((note.clone(), err.to_string()));
+                continue;
+            }
+        };
+        let Some(rewritten) = rewrite_text(&source, &old_source, note, from, to, &notes) else {
             continue;
         };
-        write_rewritten(root, &note, &source, &rewritten)?;
-        changed.push(note);
+        if let Err(err) = write_rewritten(root, note, &source, &rewritten) {
+            skipped.push((note.clone(), err.to_string()));
+            continue;
+        }
+        changed.push(note.clone());
     }
-    Ok(changed)
+    Ok((changed, skipped))
 }
 
 pub struct Heading {
@@ -250,23 +397,29 @@ pub fn headings(source: &str) -> Vec<Heading> {
     let mut out = Vec::new();
     let mut used = HashSet::new();
     let mut heading = None;
+    let mut in_metadata = false;
     for (event, range) in Parser::new_ext(
         source,
-        Options::ENABLE_HEADING_ATTRIBUTES | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+        Options::ENABLE_HEADING_ATTRIBUTES
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
     )
     .into_offset_iter()
     {
         match event {
+            Event::Start(Tag::MetadataBlock(_)) => in_metadata = true,
+            Event::End(TagEnd::MetadataBlock(_)) => in_metadata = false,
             Event::Start(Tag::Heading { id, level, .. }) => {
                 heading = Some((level, range.start, id, String::new()));
             }
             Event::Text(text) | Event::Code(text) => {
-                if let Some((_, _, _, title)) = &mut heading {
+                if !in_metadata && let Some((_, _, _, title)) = &mut heading {
                     title.push_str(&text);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if let Some((_, _, _, title)) = &mut heading {
+                if !in_metadata && let Some((_, _, _, title)) = &mut heading {
                     title.push(' ');
                 }
             }
@@ -319,7 +472,50 @@ pub fn reveal(s: &mut State, at: usize, tx: &mut Tx) {
     }
 }
 
+fn follow_resolved(
+    s: &mut State,
+    path: PathBuf,
+    fragment: Option<String>,
+    tx: &mut Tx,
+) -> io::Result<()> {
+    let source = s
+        .current
+        .clone()
+        .ok_or_else(|| io::Error::other("No note is open"))?;
+    let same_note = path == source;
+    if !same_note {
+        s.open_file(&path)
+            .map_err(|err| io::Error::other(format!("Could not open {}: {err}", path.display())))?;
+    }
+    let at = if let Some(fragment) = fragment {
+        let heading = headings(&s.edit.text)
+            .into_iter()
+            .find(|heading| {
+                heading.id.to_lowercase() == fragment.to_lowercase()
+                    || heading.title.to_lowercase() == fragment.to_lowercase()
+            })
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "Heading #{fragment} was not found in {}",
+                    path.display()
+                ))
+            })?;
+        heading.start
+    } else {
+        0
+    };
+    if same_note {
+        s.navigation.record(path, s.edit.focus);
+    }
+    reveal(s, at, tx);
+    Ok(())
+}
+
 pub fn follow(s: &mut State, url: &str, tx: &mut Tx) {
+    if let Some(target) = url.strip_prefix("wikilink:") {
+        follow_wikilink(s, target, tx);
+        return;
+    }
     if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
         if let Err(err) = tx.open_url(url) {
             s.error = Some(err.to_string());
@@ -329,35 +525,25 @@ pub fn follow(s: &mut State, url: &str, tx: &mut Tx) {
     let result = (|| {
         let source = s
             .current
-            .as_ref()
+            .clone()
             .ok_or_else(|| io::Error::other("No note is open"))?;
-        let (path, fragment) = resolve(source, url)
+        let (path, fragment) = resolve(&source, url)
             .ok_or_else(|| io::Error::other(format!("Unsupported note link: {url}")))?;
-        let same_note = &path == source;
-        if !same_note {
-            s.open_file(&path).map_err(|err| {
-                io::Error::other(format!("Could not open {}: {err}", path.display()))
-            })?;
-        }
-        let at = if let Some(fragment) = fragment {
-            let heading = headings(&s.edit.text)
-                .into_iter()
-                .find(|heading| heading.id == fragment)
-                .ok_or_else(|| {
-                    io::Error::other(format!(
-                        "Heading #{fragment} was not found in {}",
-                        path.display()
-                    ))
-                })?;
-            heading.start
-        } else {
-            0
-        };
-        if same_note {
-            s.navigation.record(path, s.edit.focus);
-        }
-        reveal(s, at, tx);
-        Ok(())
+        follow_resolved(s, path, fragment, tx)
+    })();
+    crate::report(s, result);
+}
+
+pub fn follow_wikilink(s: &mut State, target: &str, tx: &mut Tx) {
+    let result = (|| {
+        let source = s
+            .current
+            .clone()
+            .ok_or_else(|| io::Error::other("No note is open"))?;
+        let notes = s.find_notes("");
+        let (path, fragment) = resolve_wikilink(target, &source, &notes)
+            .ok_or_else(|| io::Error::other(format!("Wikilink target not found: {target}")))?;
+        follow_resolved(s, path, fragment, tx)
     })();
     crate::report(s, result);
 }
@@ -366,17 +552,39 @@ pub fn backlinks(s: &State) -> Vec<PathBuf> {
     let (Some(workspace), Some(target)) = (&s.workspace, &s.current) else {
         return Vec::new();
     };
-    s.find_notes("")
-        .into_iter()
+    let notes = s.find_notes("");
+    notes
+        .iter()
         .filter(|path| {
+            let path = path.as_path();
             path != target
                 && std::fs::read_to_string(workspace.join(path)).is_ok_and(|text| {
-                    Parser::new_ext(&text, Options::ENABLE_TABLES).any(|event| {
-                        matches!(event, Event::Start(Tag::Link { dest_url, .. })
-                    if resolve(path, &dest_url).is_some_and(|(note, _)| note == *target))
+                    Parser::new_ext(
+                        &text,
+                        Options::ENABLE_TABLES
+                            | Options::ENABLE_WIKILINKS
+                            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
+                    )
+                    .any(|event| match event {
+                        Event::Start(Tag::Link {
+                            link_type: LinkType::WikiLink { .. },
+                            dest_url,
+                            ..
+                        })
+                        | Event::Start(Tag::Image {
+                            link_type: LinkType::WikiLink { .. },
+                            dest_url,
+                            ..
+                        }) => resolve_wikilink(&dest_url, path, &notes)
+                            .is_some_and(|(note, _)| note == *target),
+                        Event::Start(Tag::Link { dest_url, .. }) => {
+                            resolve(path, &dest_url).is_some_and(|(note, _)| note == *target)
+                        }
+                        _ => false,
                     })
                 })
         })
+        .cloned()
         .collect()
 }
 
@@ -412,6 +620,7 @@ mod tests {
             new,
             Path::new("folder/target.md"),
             Path::new("renamed/target.md"),
+            &[],
         )
         .unwrap();
         assert!(rewritten.contains("[Target](../renamed/target.md#quick%20start)"));
@@ -425,7 +634,8 @@ mod tests {
                 old,
                 old,
                 Path::new("folder/target.md"),
-                Path::new("folder/target.md")
+                Path::new("folder/target.md"),
+                &[]
             ),
             None
         );
@@ -486,5 +696,226 @@ mod tests {
             ["quick-start", "quick-start-1", "chosen"]
         );
         assert_eq!(&source[items[1].start..items[1].start + 2], "##");
+    }
+
+    #[test]
+    fn headings_ignore_yaml_metadata_block_text() {
+        let source = "---\ntitle: x\n# Not a heading\nkey: [[Target]]\n---\n# Real\n";
+        let items = headings(source);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Real");
+        assert_eq!(items[0].id, "real");
+    }
+
+    #[test]
+    fn wikilinks_resolve_exact_path_case_insensitive_stem_and_tie_break() {
+        let notes = vec![
+            PathBuf::from("folder/Target.md"),
+            PathBuf::from("a/Target.md"),
+            PathBuf::from("b/Unique.md"),
+            PathBuf::from("c/Unique.md"),
+            PathBuf::from("z/Tie.md"),
+            PathBuf::from("a/Tie.md"),
+            PathBuf::from("Release v1.md"),
+            PathBuf::from("docs/Release v1.2.md"),
+        ];
+        let source = Path::new("folder/Source.md");
+        assert_eq!(
+            resolve_wikilink("folder/Target", source, &notes),
+            Some((PathBuf::from("folder/Target.md"), None))
+        );
+        assert_eq!(
+            resolve_wikilink("folder/Target.md", source, &notes),
+            Some((PathBuf::from("folder/Target.md"), None))
+        );
+        assert_eq!(
+            resolve_wikilink("TARGET", source, &notes),
+            Some((PathBuf::from("a/Target.md"), None))
+        );
+        assert_eq!(
+            resolve_wikilink("Unique", source, &notes),
+            Some((PathBuf::from("b/Unique.md"), None))
+        );
+        assert_eq!(
+            resolve_wikilink("Tie", source, &notes),
+            Some((PathBuf::from("a/Tie.md"), None))
+        );
+        assert_eq!(
+            resolve_wikilink("Target#My Heading", source, &notes),
+            Some((PathBuf::from("a/Target.md"), Some("My Heading".into())))
+        );
+        assert_eq!(
+            resolve_wikilink("#Intro", source, &notes),
+            Some((source.into(), Some("Intro".into())))
+        );
+        assert_eq!(
+            resolve_wikilink("release v1.2", source, &notes),
+            Some((PathBuf::from("docs/Release v1.2.md"), None))
+        );
+        assert_eq!(resolve_wikilink("release v1.3", source, &notes), None);
+        assert_eq!(resolve_wikilink("Missing", source, &notes), None);
+    }
+
+    #[test]
+    fn wikilinks_rewrite_on_move_keep_fragments_labels_and_code() {
+        let source = "---\nref: [[folder/Note]]\n---\n[[Note#Heading|Label]] [[folder/Note#H]] [[#Local]] `[[folder/Note]]`\n```\n[[folder/Note]]\n```\n";
+        let notes = vec![PathBuf::from("notes/Note.md"), PathBuf::from("Top.md")];
+        let rewritten = rewrite_text(
+            source,
+            Path::new("Top.md"),
+            Path::new("Top.md"),
+            Path::new("folder"),
+            Path::new("notes"),
+            &notes,
+        )
+        .unwrap();
+        assert_eq!(
+            rewritten,
+            "---\nref: [[folder/Note]]\n---\n[[Note#Heading|Label]] [[notes/Note#H]] [[#Local]] `[[folder/Note]]`\n```\n[[folder/Note]]\n```\n"
+        );
+        let unique = vec![PathBuf::from("folder/New.md"), PathBuf::from("Top.md")];
+        assert_eq!(
+            rewrite_text(
+                "[[Old#H|L]]",
+                Path::new("Top.md"),
+                Path::new("Top.md"),
+                Path::new("folder/Old.md"),
+                Path::new("folder/New.md"),
+                &unique,
+            )
+            .unwrap(),
+            "[[New#H|L]]"
+        );
+        assert_eq!(
+            rewrite_text(
+                "[[folder/Old#H]]",
+                Path::new("Top.md"),
+                Path::new("Top.md"),
+                Path::new("folder/Old.md"),
+                Path::new("folder/New.md"),
+                &unique,
+            )
+            .unwrap(),
+            "[[folder/New#H]]"
+        );
+        let ambiguous = vec![
+            PathBuf::from("folder/New.md"),
+            PathBuf::from("other/New.md"),
+        ];
+        assert_eq!(
+            rewrite_text(
+                "[[Old#H|L]]",
+                Path::new("Source.md"),
+                Path::new("Source.md"),
+                Path::new("folder/Old.md"),
+                Path::new("folder/New.md"),
+                &ambiguous,
+            )
+            .unwrap(),
+            "[[folder/New#H|L]]"
+        );
+    }
+
+    #[test]
+    fn workspace_rewrite_continues_after_non_utf8_note() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a-bad.md"), [0xff, 0xfe]).unwrap();
+        std::fs::write(
+            dir.path().join("b-link.md"),
+            "[Target](target.md) and [[target]]",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("renamed.md"), "").unwrap();
+        let (changed, skipped) =
+            rewrite_workspace_links(dir.path(), Path::new("target.md"), Path::new("renamed.md"))
+                .unwrap();
+        assert_eq!(changed, vec![PathBuf::from("b-link.md")]);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, PathBuf::from("a-bad.md"));
+        assert!(!skipped[0].1.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b-link.md")).unwrap(),
+            "[Target](renamed.md) and [[renamed]]"
+        );
+    }
+
+    #[test]
+    fn rename_skips_unreadable_note_but_refreshes_buffer_and_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a-bad.md"), [0xff, 0xfe]).unwrap();
+        std::fs::write(
+            dir.path().join("b-link.md"),
+            "[Target](target.md) and [[target#Start|T]]",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("target.md"), "# Start\nBody").unwrap();
+        let mut state = State::restore(Some(dir.path().into()), Some("b-link.md".into()));
+        let error = state
+            .rename_entry(Path::new("target.md"), "renamed.md")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("a-bad.md"));
+        assert!(!error.contains("b-link.md"));
+        assert!(dir.path().join("renamed.md").exists());
+        assert!(!dir.path().join("target.md").exists());
+        assert_eq!(
+            state.edit.text,
+            "[Target](renamed.md) and [[renamed#Start|T]]"
+        );
+        assert_eq!(state.saved, state.edit.text);
+    }
+
+    #[test]
+    fn backlinks_include_wikilinks_without_metadata_or_code_links() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("target.md"), "# Target\n").unwrap();
+        std::fs::write(dir.path().join("a.md"), "[[TARGET#Target|label]]\n").unwrap();
+        std::fs::write(dir.path().join("b.md"), "[Target](target.md)\n").unwrap();
+        std::fs::write(
+            dir.path().join("c.md"),
+            "---\nref: [[target]]\n---\n`[[target]]`\n",
+        )
+        .unwrap();
+        let state = State::restore(Some(dir.path().into()), Some("target.md".into()));
+        assert_eq!(
+            backlinks(&state),
+            vec![PathBuf::from("a.md"), PathBuf::from("b.md")]
+        );
+    }
+
+    #[test]
+    fn wikilink_follow_uses_prefix_matches_heading_id_and_title_and_reports_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("home.md"), "Home").unwrap();
+        std::fs::write(
+            dir.path().join("note.md"),
+            "# Quick Start\n\n## Target Heading\n\nBody\n",
+        )
+        .unwrap();
+        let state = State::restore(Some(dir.path().into()), Some("home.md".into()));
+        let mut runtime = rune::Runtime::new(
+            state,
+            crate::view,
+            (1000.0, 700.0),
+            rune::Env::new(false, 1.0),
+        );
+        runtime.update(|s, tx| {
+            follow(s, "wikilink:note#target heading", tx);
+            assert_eq!(s.current.as_deref(), Some(Path::new("note.md")));
+            assert!(s.error.is_none());
+            assert_eq!(s.edit.focus, "# Quick Start\n\n".len());
+            follow(s, "wikilink:home", tx);
+            assert_eq!(s.current.as_deref(), Some(Path::new("home.md")));
+            follow(s, "wikilink:note#QUICK-START", tx);
+            assert_eq!(s.current.as_deref(), Some(Path::new("note.md")));
+            assert_eq!(s.edit.focus, 0);
+            follow(s, "wikilink:#Target Heading", tx);
+            assert_eq!(s.current.as_deref(), Some(Path::new("note.md")));
+            assert_eq!(s.edit.focus, "# Quick Start\n\n".len());
+            assert!(s.error.is_none());
+            follow_wikilink(s, "missing", tx);
+            assert!(s.error.as_ref().unwrap().contains("missing"));
+            assert_eq!(s.current.as_deref(), Some(Path::new("note.md")));
+        });
     }
 }

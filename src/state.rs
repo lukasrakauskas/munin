@@ -357,30 +357,45 @@ impl State {
     fn rewrite_links_for_move(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         let root = self
             .workspace
-            .as_ref()
+            .clone()
             .ok_or_else(|| io::Error::other("No workspace"))?;
-        crate::links::rewrite_workspace_links(root, from, to)?;
-        let Some(current) = self.current.clone() else {
-            return Ok(());
-        };
-        let text = crate::fs::read_markdown(root, &current)?;
-        if text == self.saved && text == self.edit.text {
-            return Ok(());
-        }
-        let boundary = |mut byte: usize| {
-            byte = byte.min(text.len());
-            while !text.is_char_boundary(byte) {
-                byte -= 1;
+        let links = crate::links::rewrite_workspace_links(&root, from, to);
+        let refreshed: io::Result<()> = (|| {
+            let Some(current) = self.current.clone() else {
+                return Ok(());
+            };
+            let text = crate::fs::read_markdown(&root, &current)?;
+            if text == self.saved && text == self.edit.text {
+                return Ok(());
             }
-            byte
+            let boundary = |mut byte: usize| {
+                byte = byte.min(text.len());
+                while !text.is_char_boundary(byte) {
+                    byte -= 1;
+                }
+                byte
+            };
+            let anchor = boundary(self.edit.anchor);
+            let focus = boundary(self.edit.focus);
+            self.edit.text = text.clone();
+            self.edit.set_selection(anchor, focus);
+            self.saved = text;
+            self.live = crate::live::LiveEditor::default();
+            Ok(())
+        })();
+        let links = match links {
+            Ok((_, skipped)) if skipped.is_empty() => Ok(()),
+            Ok((_, skipped)) => Err(io::Error::other(format!(
+                "Could not update links in {}",
+                skipped
+                    .iter()
+                    .map(|(path, reason)| format!("{} ({reason})", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+            Err(err) => Err(err),
         };
-        let anchor = boundary(self.edit.anchor);
-        let focus = boundary(self.edit.focus);
-        self.edit.text = text.clone();
-        self.edit.set_selection(anchor, focus);
-        self.saved = text;
-        self.live = crate::live::LiveEditor::default();
-        Ok(())
+        links.and(refreshed)
     }
     pub fn delete_entry(&mut self, entry: &Path) -> io::Result<()> {
         crate::sync::settle(self)?;
