@@ -338,11 +338,13 @@ mod tests {
     fn typing_and_moving_far_away_keep_the_caret_in_view() {
         let (_dir, mut runtime) = open();
         fold(&mut runtime);
+        let mac = cfg!(target_os = "macos");
         runtime.key(KeyEvent {
-            key: Key::Down,
+            key: if mac { Key::Down } else { Key::End },
             mods: Mods {
                 cmd: true,
-                logo: true,
+                ctrl: !mac,
+                logo: mac,
                 ..Default::default()
             },
         });
