@@ -544,13 +544,17 @@ impl Store {
                 file.persist_noclobber(&full).map_err(|e| e.error)?;
             }
         }
-        let remaining_ids: BTreeSet<_> = desired.values().map(|note| &note.id).collect();
+        let mut relocated = Vec::new();
         for (path, old) in &self.manifest {
-            if !desired.contains_key(path)
-                && let Some(previous) = disk.get(path)
-            {
+            if desired.contains_key(path) {
+                continue;
+            }
+            let moved_to = desired
+                .iter()
+                .find_map(|(new, note)| (note.id == old.id).then_some(new.as_str()));
+            if let Some(previous) = disk.get(path) {
                 let full = self.safe_path(path, false)?;
-                if remaining_ids.contains(&old.id) {
+                if moved_to.is_some() {
                     verify_before_write(&full, Some(previous))?;
                     fs::remove_file(full)?;
                 } else {
@@ -566,6 +570,9 @@ impl Store {
                     )?;
                 }
             }
+            if let Some(new_path) = moved_to {
+                relocated.push((path.clone(), new_path.to_owned()));
+            }
         }
         let next_base = self.snapshot();
         let previous_base = std::mem::replace(&mut self.base, next_base);
@@ -574,6 +581,9 @@ impl Store {
             self.base = previous_base;
             self.manifest = previous_manifest;
             return Err(error);
+        }
+        for (from, to) in relocated {
+            let _ = history::relocate(&self.root, Path::new(&from), Path::new(&to));
         }
         self.materialized_heads = heads;
         self.observed = None;

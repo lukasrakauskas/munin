@@ -3,13 +3,16 @@ use crate::{live, state::State, sync::store::META};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
 const HISTORY: &str = "history";
-pub const MAX_REVISIONS: usize = 25;
+const DAY_US: i64 = 86_400_000_000;
+const TEN_MINUTES_US: i64 = 600_000_000;
+pub const MAX_REVISIONS: usize = 100;
 pub const MAX_REVISION_LIMIT: usize = 500;
 pub const MAX_DELETED_LIMIT: usize = 10_000;
 
@@ -114,10 +117,38 @@ fn prune_versions(root: &Path, limit: usize) {
             })
             .collect();
         snapshots.sort_unstable_by_key(|(created, _)| std::cmp::Reverse(*created));
-        for (_, path) in snapshots.into_iter().skip(limit) {
-            let _ = fs::remove_file(path);
+        let created: Vec<_> = snapshots.iter().map(|(created, _)| *created).collect();
+        let keep = keep_revisions(&created, Utc::now().timestamp_micros(), limit);
+        for ((_, path), keep) in snapshots.into_iter().zip(keep) {
+            if !keep {
+                let _ = fs::remove_file(path);
+            }
         }
     }
+}
+
+fn keep_revisions(created: &[i64], now: i64, limit: usize) -> Vec<bool> {
+    let mut keep = vec![false; created.len()];
+    let mut recent = HashSet::new();
+    let mut days = HashSet::new();
+    let mut kept = 0;
+    for (index, &at) in created.iter().enumerate() {
+        if kept >= limit {
+            break;
+        }
+        let selected = if index < 5 {
+            true
+        } else if now.saturating_sub(at) < DAY_US {
+            recent.insert(at.div_euclid(TEN_MINUTES_US))
+        } else {
+            days.insert(at.div_euclid(DAY_US))
+        };
+        if selected {
+            keep[index] = true;
+            kept += 1;
+        }
+    }
+    keep
 }
 
 fn remove_entry(path: &Path) -> io::Result<()> {
@@ -297,6 +328,33 @@ fn entries_dir(root: &Path, kind: Kind, note: &Path, create: bool) -> io::Result
     Ok(directory)
 }
 
+pub fn relocate(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    validate_note(from)?;
+    validate_note(to)?;
+    if from == to {
+        return Ok(());
+    }
+    let source = match entries_dir(root, Kind::Revision, from, false) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let destination = entries_dir(root, Kind::Revision, to, true)?;
+    if source == destination {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if fs::symlink_metadata(&target).is_ok() {
+            remove_entry(&entry.path())?;
+        } else {
+            fs::rename(entry.path(), &target)?;
+        }
+    }
+    fs::remove_dir(source)
+}
+
 fn record(root: &Path, kind: Kind, note: &Path, source: &[u8]) -> io::Result<PathBuf> {
     validate_note(note)?;
     let directory = entries_dir(root, kind, note, true)?;
@@ -400,8 +458,13 @@ pub fn retain_before(
         if kind == Kind::Revision {
             // Once the note is saved, housekeeping errors must never make it appear unsaved.
             if let Ok(entries) = list(root, kind, note) {
-                for entry in entries.into_iter().skip(limits.revisions) {
-                    let _ = fs::remove_file(entry.path);
+                let created: Vec<_> = entries.iter().map(|entry| entry.header.created).collect();
+                let keep =
+                    keep_revisions(&created, Utc::now().timestamp_micros(), limits.revisions);
+                for (entry, keep) in entries.into_iter().zip(keep) {
+                    if !keep {
+                        let _ = fs::remove_file(entry.path);
+                    }
                 }
             }
         } else if limits.deleted > 0 {
@@ -442,9 +505,12 @@ fn list(root: &Path, kind: Kind, note: &Path) -> io::Result<Vec<Entry>> {
         let path = entry.path();
         let kind_of = entry.file_type()?;
         if kind_of.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("snapshot") {
-            let (header, _) = read_entry(&path)?;
+            let (mut header, _) = read_entry(&path)?;
             if header.folder {
                 continue;
+            }
+            if kind == Kind::Revision {
+                header.note = note.to_path_buf();
             }
             entries.push(Entry { header, path });
         } else if kind == Kind::Deleted
@@ -846,22 +912,224 @@ mod tests {
     }
 
     #[test]
+    fn renaming_note_keeps_history_previewable_and_restorable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("note.md"), "First").unwrap();
+        let mut state = State::restore(Some(root.to_path_buf()), Some("note.md".into()));
+        state.edit = TextEdit::new("Second");
+        state.save().unwrap();
+        state.edit = TextEdit::new("Third");
+        state.save().unwrap();
+        state
+            .rename_entry(Path::new("note.md"), "renamed.md")
+            .unwrap();
+        state.rename_current("moved.md").unwrap();
+        assert_eq!(state.current.as_deref(), Some(Path::new("moved.md")));
+        state.open_history(Kind::Revision).unwrap();
+        let panel = state.history.as_ref().unwrap();
+        assert_eq!(panel.entries.len(), 2);
+        assert_eq!(panel.selected.as_ref().unwrap().1, "Second");
+        state.preview_history(1).unwrap();
+        assert_eq!(
+            state.history.as_ref().unwrap().selected.as_ref().unwrap().1,
+            "First"
+        );
+        state.restore_revision().unwrap();
+        assert_eq!(fs::read_to_string(root.join("moved.md")).unwrap(), "First");
+        assert!(!root.join("note.md").exists());
+        assert!(!root.join("renamed.md").exists());
+    }
+
+    #[test]
+    fn renaming_folder_keeps_nested_note_history_previewable_and_restorable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("folder")).unwrap();
+        fs::write(root.join("folder/note.md"), "One").unwrap();
+        fs::write(root.join("other.md"), "[Note](folder/note.md)").unwrap();
+        let mut state = State::restore(Some(root.to_path_buf()), Some("folder/note.md".into()));
+        state.edit = TextEdit::new("Two");
+        state.save().unwrap();
+        state.edit = TextEdit::new("Three");
+        state.save().unwrap();
+        state.rename_entry(Path::new("folder"), "renamed").unwrap();
+        assert_eq!(state.current.as_deref(), Some(Path::new("renamed/note.md")));
+        assert!(
+            list(root, Kind::Revision, Path::new("folder/note.md"))
+                .unwrap()
+                .is_empty()
+        );
+        state.open_history(Kind::Revision).unwrap();
+        let panel = state.history.as_ref().unwrap();
+        assert_eq!(panel.entries.len(), 2);
+        assert_eq!(panel.selected.as_ref().unwrap().1, "Two");
+        state.preview_history(1).unwrap();
+        assert_eq!(
+            state.history.as_ref().unwrap().selected.as_ref().unwrap().1,
+            "One"
+        );
+        state.restore_revision().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("renamed/note.md")).unwrap(),
+            "One"
+        );
+    }
+
+    #[test]
+    fn synced_rename_keeps_history_previewable_and_restorable() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let note = Path::new("note.md");
+        let renamed = Path::new("renamed.md");
+        fs::write(a.path().join(note), "original").unwrap();
+        let mut left = Store::open(a.path()).unwrap();
+        let mut right = Store::open(b.path()).unwrap();
+        left.scan().unwrap();
+        left.materialize().unwrap();
+        right.merge(&left.snapshot()).unwrap();
+        right.materialize().unwrap();
+
+        fs::write(a.path().join(note), "updated").unwrap();
+        left.scan().unwrap();
+        left.materialize().unwrap();
+        right.merge(&left.snapshot()).unwrap();
+        right.materialize().unwrap();
+
+        fs::rename(a.path().join(note), a.path().join(renamed)).unwrap();
+        left.scan().unwrap();
+        right.merge(&left.snapshot()).unwrap();
+        right.materialize().unwrap();
+        drop(right);
+
+        assert!(!b.path().join(note).exists());
+        assert_eq!(
+            fs::read_to_string(b.path().join(renamed)).unwrap(),
+            "updated"
+        );
+        let mut state = State::restore(Some(b.path().to_path_buf()), Some(renamed.to_path_buf()));
+        state.open_history(Kind::Revision).unwrap();
+        let panel = state.history.as_ref().unwrap();
+        assert_eq!(panel.entries.len(), 1);
+        assert_eq!(panel.selected.as_ref().unwrap().1, "original");
+        state.restore_revision().unwrap();
+        assert_eq!(
+            fs::read_to_string(b.path().join(renamed)).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn relocate_merges_into_an_existing_destination_and_ignores_missing_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let from = Path::new("old.md");
+        let to = Path::new("new.md");
+        retain_before(root, Kind::Revision, from, "a", || Ok(())).unwrap();
+        retain_before(root, Kind::Revision, from, "b", || Ok(())).unwrap();
+        retain_before(root, Kind::Revision, to, "c", || Ok(())).unwrap();
+        relocate(root, from, to).unwrap();
+        relocate(root, from, to).unwrap();
+        assert!(list(root, Kind::Revision, from).unwrap().is_empty());
+        let versions = list(root, Kind::Revision, to).unwrap();
+        assert_eq!(versions.len(), 3);
+        assert!(versions.iter().all(|entry| entry.note() == to));
+        let mut texts: Vec<_> = versions
+            .iter()
+            .map(|entry| entry.preview(root, Kind::Revision).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(
+            texts,
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        relocate(root, Path::new("missing.md"), Path::new("other.md")).unwrap();
+    }
+
+    #[test]
     fn revision_retention_keeps_only_the_most_recent_copies() {
         let dir = tempfile::tempdir().unwrap();
         let note = Path::new("note.md");
-        for n in 0..MAX_REVISIONS + 2 {
+        let last = MAX_REVISIONS + 1;
+        for n in 0..=last {
             retain_before(dir.path(), Kind::Revision, note, n.to_string(), || Ok(())).unwrap();
         }
         let versions = list(dir.path(), Kind::Revision, note).unwrap();
-        assert_eq!(versions.len(), MAX_REVISIONS);
-        assert_eq!(
+        assert!(versions.len() >= 5);
+        assert!(versions.len() < MAX_REVISIONS);
+        for (entry, expected) in versions.iter().take(5).zip((last - 4..=last).rev()) {
+            assert_eq!(
+                entry.preview(dir.path(), Kind::Revision).unwrap(),
+                expected.to_string()
+            );
+        }
+        assert!(
             versions
-                .last()
-                .unwrap()
-                .preview(dir.path(), Kind::Revision)
-                .unwrap(),
-            "2"
+                .iter()
+                .all(|entry| entry.preview(dir.path(), Kind::Revision).unwrap() != "0")
         );
+    }
+
+    #[test]
+    fn revision_retention_spans_hours_at_one_minute_saves_and_is_stable() {
+        let now = 1_800_000_000_000_000;
+        let created: Vec<_> = (0..200).map(|n| now - n * 60_000_000).collect();
+        let keep = keep_revisions(&created, now, MAX_REVISIONS);
+        let kept: Vec<_> = created
+            .iter()
+            .zip(&keep)
+            .filter_map(|(&at, &keep)| keep.then_some(at))
+            .collect();
+        assert!(kept.len() <= MAX_REVISIONS);
+        assert_eq!(&kept[..5], &created[..5]);
+        assert!(kept[0] - kept.last().unwrap() > 3_600_000_000);
+        let again = keep_revisions(&kept, now, MAX_REVISIONS);
+        assert!(again.into_iter().all(|keep| keep));
+    }
+
+    #[test]
+    fn old_revisions_keep_one_per_utc_day_and_future_values_are_safe() {
+        let day = DAY_US;
+        let hour = 3_600_000_000;
+        let now = 20_000 * day + 12 * hour;
+        let created = vec![
+            now - hour,
+            now - 2 * hour,
+            now - 3 * hour,
+            now - 4 * hour,
+            now - 5 * hour,
+            now - 2 * day,
+            now - 2 * day - hour,
+            now - 3 * day,
+            now - 3 * day - 2 * hour,
+            now - 4 * day,
+            now - 4 * day - 3 * hour,
+        ];
+        let keep = keep_revisions(&created, now, MAX_REVISIONS);
+        assert_eq!(
+            keep,
+            vec![
+                true, true, true, true, true, true, false, true, false, true, false
+            ]
+        );
+        let kept: Vec<_> = created
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(at, keep)| keep.then_some(at))
+            .collect();
+        let again = keep_revisions(&kept, now, MAX_REVISIONS);
+        assert!(again.into_iter().all(|keep| keep));
+
+        let future: Vec<_> = (0..10).map(|n| now + day - n * 60_000_000).collect();
+        let keep = keep_revisions(&future, now, MAX_REVISIONS);
+        let kept: Vec<_> = future
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(at, keep)| keep.then_some(at))
+            .collect();
+        assert!(kept.len() < 10);
+        let again = keep_revisions(&kept, now, MAX_REVISIONS);
+        assert!(again.into_iter().all(|keep| keep));
     }
 
     #[test]

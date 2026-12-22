@@ -191,6 +191,25 @@ impl State {
         }
         Ok(())
     }
+    fn relocate_history(&self, source: &Path, destination: &Path, folder: bool) -> io::Result<()> {
+        let root = self
+            .workspace
+            .as_ref()
+            .ok_or_else(|| io::Error::other("No workspace"))?;
+        let result = if folder {
+            crate::fs::scan_workspace(&root.join(destination)).and_then(|notes| {
+                for note in notes {
+                    history::relocate(root, &source.join(&note), &destination.join(&note))?;
+                }
+                Ok(())
+            })
+        } else {
+            history::relocate(root, source, destination)
+        };
+        result.map_err(|err| {
+            io::Error::other(format!("Renamed entry, but could not move history: {err}"))
+        })
+    }
     pub(crate) fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
         let path = Path::new(name);
         if name.is_empty()
@@ -322,6 +341,7 @@ impl State {
             }
         }
         let pins = self.rename_pins(entry, &relative);
+        let history = self.relocate_history(entry, &relative, folder);
         self.navigation.rename(entry, &relative);
         if let Some(suffix) = affected {
             self.current = Some(if suffix.as_os_str().is_empty() {
@@ -331,7 +351,7 @@ impl State {
             });
         }
         let links = self.rewrite_links_for_move(entry, &relative);
-        let refreshed = self.refresh().and(pins);
+        let refreshed = self.refresh().and(pins).and(history);
         links.and(refreshed)
     }
     fn rewrite_links_for_move(&mut self, from: &Path, to: &Path) -> io::Result<()> {
@@ -415,10 +435,11 @@ impl State {
             }
         }
         let pins = self.rename_pins(&current, &rel);
+        let history = self.relocate_history(&current, &rel, false);
         self.navigation.rename(&current, &rel);
         self.current = Some(rel.clone());
         let links = self.rewrite_links_for_move(&current, &rel);
-        let refreshed = self.refresh().and(pins);
+        let refreshed = self.refresh().and(pins).and(history);
         links.and(refreshed)
     }
     pub fn delete_current(&mut self) -> io::Result<()> {
