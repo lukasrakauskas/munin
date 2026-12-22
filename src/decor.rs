@@ -1,14 +1,14 @@
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
-use rune::{Color, LineFill, LineLayout, Link, Span, SpanStyle, TextDecoration};
-use rune_kit::Kit;
-use std::ops::Range;
+use rune::{Color, LineFill, LineLayout, Link, Span, TextDecoration};
+use rune_kit::{Kit, syntax::SyntaxTheme};
+use std::{collections::HashSet, ops::Range};
 
 pub const BODY: f32 = 16.0;
 pub const LINE: f32 = 26.0;
 pub const CELL: f32 = 9.6;
 const MARKER: f32 = 14.0;
-const INLINE_MARKER: f32 = 9.5;
-const INLINE_TIGHTEN: f32 = 2.0;
+const INLINE_MARKER: f32 = 7.0;
+const SPACE: f32 = 4.5;
 const SPACE_TIGHTEN: f32 = 4.0;
 const CODE: f32 = 14.0;
 const CAPTION: f32 = 12.0;
@@ -34,7 +34,6 @@ pub struct Widget {
 #[derive(Default)]
 pub struct Decorations {
     pub spans: Vec<Span>,
-    pub styles: Vec<SpanStyle>,
     pub conceal: Vec<Range<usize>>,
     pub replace: Vec<(Range<usize>, String)>,
     pub fills: Vec<LineFill>,
@@ -53,44 +52,91 @@ impl Decorations {
     fn edits(&self) -> Vec<Edit> {
         let mut hidden = self.conceal.clone();
         hidden.sort_by_key(|range| range.start);
-        let mut edits: Vec<Edit> = Vec::new();
+        let mut merged: Vec<Edit> = Vec::with_capacity(hidden.len() + self.replace.len());
         for range in hidden {
-            match edits.last_mut() {
+            match merged.last_mut() {
                 Some(last) if range.start <= last.range.end => {
                     last.range.end = last.range.end.max(range.end);
                 }
-                _ => edits.push(Edit { range, len: 0 }),
+                _ => merged.push(Edit { range, len: 0 }),
             }
         }
+        let concealed = merged.len();
         for (range, text) in &self.replace {
-            if !edits
-                .iter()
-                .any(|edit| range.start < edit.range.end && edit.range.start < range.end)
+            let next = merged[..concealed].partition_point(|edit| edit.range.end <= range.start);
+            if merged[..concealed]
+                .get(next)
+                .is_none_or(|edit| edit.range.start >= range.end)
             {
-                edits.push(Edit {
+                merged.push(Edit {
                     range: range.clone(),
                     len: text.len(),
                 });
             }
         }
-        edits.sort_by_key(|edit| edit.range.start);
-        edits
+        merged.sort_by_key(|edit| edit.range.start);
+        merged
     }
 
     fn place_links(&mut self) {
         let edits = self.edits();
+        let mut shown_ends = Vec::with_capacity(edits.len());
+        let (mut from, mut shown) = (0, 0);
+        for edit in &edits {
+            shown += edit.range.start - from + edit.len;
+            from = edit.range.end;
+            shown_ends.push(shown);
+        }
         let displayed = |byte: usize| {
-            let mut shown = byte;
-            for edit in edits.iter().take_while(|edit| edit.range.start < byte) {
-                shown = shown + edit.len - (edit.range.end.min(byte) - edit.range.start);
-            }
-            shown as u32
+            let count = edits.partition_point(|edit| edit.range.start < byte);
+            count.checked_sub(1).map_or(byte, |last| {
+                shown_ends[last] + byte.saturating_sub(edits[last].range.end)
+            }) as u32
         };
         for link in &mut self.links {
             (link.start, link.end) = (displayed(link.start as usize), displayed(link.end as usize));
         }
         self.links.retain(|link| link.start < link.end);
     }
+}
+
+fn flatten(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.retain(|span| span.start < span.end);
+    let mut bounds: Vec<u32> = spans
+        .iter()
+        .flat_map(|span| [span.start, span.end])
+        .collect();
+    bounds.sort();
+    bounds.dedup();
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|index| spans[*index].start);
+    let mut waiting = order.into_iter().peekable();
+    let mut active: Vec<usize> = Vec::new();
+    let mut flat = Vec::with_capacity(bounds.len());
+    for bound in bounds.windows(2) {
+        active.retain(|index| spans[*index].end > bound[0]);
+        while let Some(index) = waiting.next_if(|index| spans[*index].start <= bound[0]) {
+            active.insert(active.partition_point(|other| *other < index), index);
+        }
+        let mut layers = active.iter().map(|index| &spans[*index]);
+        let Some(mut merged) = layers.next().cloned() else {
+            continue;
+        };
+        (merged.start, merged.end) = (bound[0], bound[1]);
+        for layer in layers {
+            merged.weight = layer.weight.or(merged.weight);
+            merged.size = layer.size.or(merged.size);
+            merged.color = layer.color.or(merged.color);
+            merged.underline = layer.underline.or(merged.underline);
+            merged.mono |= layer.mono;
+            merged.italic |= layer.italic;
+            if layer.bg.is_some() {
+                (merged.bg, merged.bg_pad) = (layer.bg, layer.bg_pad);
+            }
+        }
+        flat.push(merged);
+    }
+    flat
 }
 
 pub fn options() -> Options {
@@ -107,7 +153,8 @@ struct Painter<'a> {
     kit: &'a Kit,
     width: f32,
     lines: Vec<usize>,
-    gaps: Vec<usize>,
+    gaps: HashSet<usize>,
+    theme: Option<SyntaxTheme>,
     out: Decorations,
 }
 
@@ -218,18 +265,16 @@ impl Painter<'_> {
             range.start..range.start + width,
             range.end - width..range.end,
         ] {
+            let color = self.marker_color(active);
             self.out.spans.push(
                 Span::new(marker.start, marker.end)
                     .mono()
                     .size(INLINE_MARKER)
-                    .weight(400.0),
+                    .weight(400.0)
+                    .color(color),
             );
-            self.out
-                .styles
-                .push(SpanStyle::new(marker.start, marker.end).letter_spacing(-INLINE_TIGHTEN));
-            self.marker(marker, active);
         }
-        let advance = width as f32 * (INLINE_MARKER * CELL / BODY - INLINE_TIGHTEN);
+        let advance = width as f32 * INLINE_MARKER * CELL / BODY;
         if self.lines.binary_search(&range.start).is_ok() {
             self.inset(range.start, -advance, 0.0);
         } else if self.source[..range.start].ends_with(' ') {
@@ -247,8 +292,8 @@ impl Painter<'_> {
 
     fn tighten(&mut self, space: usize, by: f32) {
         self.out
-            .styles
-            .push(SpanStyle::new(space, space + 1).letter_spacing(-by));
+            .spans
+            .push(Span::new(space, space + 1).size(BODY * (1.0 - by / SPACE)));
     }
 
     fn code(&mut self, range: Range<usize>) {
@@ -412,7 +457,9 @@ impl Painter<'_> {
         if let Some(code) = self.source.get(body.clone()) {
             let ranges = rune_kit::syntax::Highlighter::builtin().highlight(language, code);
             self.out.spans.extend(
-                rune_kit::syntax::SyntaxTheme::from_kit(self.kit).spans(&ranges, body.start),
+                self.theme
+                    .get_or_insert_with(|| SyntaxTheme::from_kit(self.kit))
+                    .spans(&ranges, body.start),
             );
         }
         for prefix in prefixes {
@@ -490,7 +537,7 @@ impl Painter<'_> {
             .take_while(|b| matches!(b, b' ' | b'\t'))
             .count();
         let leading = range.start - indent..marker.end;
-        self.gaps.push(marker.end);
+        self.gaps.insert(marker.end);
         self.cells(leading.clone(), true);
         let mut columns = leading.len();
         self.out
@@ -502,7 +549,7 @@ impl Painter<'_> {
             }));
         if let Some((check, done)) = task {
             let after = check.end + usize::from(self.source[check.end..].starts_with(' '));
-            self.gaps.push(after);
+            self.gaps.insert(after);
             self.cells(check.start..after, true);
             if self.touches(&(marker.start..check.end)) {
                 columns += after - check.start;
@@ -599,7 +646,8 @@ pub fn decorate(
             ..Default::default()
         },
         lines,
-        gaps: Vec::new(),
+        gaps: HashSet::new(),
+        theme: None,
     };
     let events: Vec<_> = Parser::new_ext(source, options())
         .into_offset_iter()
@@ -752,6 +800,7 @@ pub fn decorate(
         }
     }
     p.out.place_links();
+    p.out.spans = flatten(p.out.spans);
     p.out
 }
 

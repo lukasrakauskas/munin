@@ -8,7 +8,17 @@ Munin uses the pinned Rune/RuneKit stack with native Markdown/Mermaid rendering.
 
 Marks keep their width and change only their color, so moving the caret does not move text. Tables, images, diagrams, rules and front matter are widgets that replace their concealed source until the caret enters them. Tests in `src/live_tests.rs` compare the layout with and without the caret in each mark, and cover CRLF, Unicode, IME, clipboard and undo.
 
-Rune details that this code depends on: link ranges in a text input use displayed text offsets, so `decorate` converts them after concealment. Links must be added after line widgets, because adding a widget rebuilds the text. Widgets are added before the styles, and their measured heights are reused, because both have a large effect on typing speed in long notes.
+Rune details that this code depends on: link ranges in a text input use displayed text offsets, so `decorate` converts them after concealment. Links must be added after line widgets, because adding a widget rebuilds the text. Widgets are added before the styles, and their measured heights are reused, because both have a large effect on typing speed in long notes. The styles do not use `span_styles`, because Rune scans that whole list for each paragraph. The note is a `memo`, so an update that does not change it (sync, index, save status) does not lay it out again; everything that `document` reads must be in the memo version.
+
+### Frame budget
+
+At 120 fps a frame has 8.33 ms. This test checks that p95 for typing and caret movement in a 100 kB note, and for fast scrolling and background updates in notes up to 500 kB, fits that budget. It measures CPU time without the GPU, and it is not part of the default run because the result depends on the computer:
+
+```sh
+cargo test --release frame_tests -- --ignored --test-threads=1 --nocapture
+```
+
+To include GPU encoding, run a release build with `--snap`, `--fps 120` and a script of `wheel` events; it reports the frames over budget.
 
 Headings inside the text input have no separate heading role for screen readers. **Note outline** lists them.
 
