@@ -552,7 +552,6 @@ mod tests {
         assert!(root.path().join(DIR).join(&used).exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn cleanup_keeps_images_used_by_notes_in_ignored_folders() {
         let root = tempfile::tempdir().unwrap();
@@ -568,6 +567,7 @@ mod tests {
         assert!(unused(root.path()).unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_attachment_directory_symlinks() {
         let root = tempfile::tempdir().unwrap();
