@@ -1,4 +1,4 @@
-use crate::{live, search, state::State};
+use crate::{frontmatter, live, search, state::State};
 use pulldown_cmark::{Event, Options, Parser};
 use rune::Tx;
 use std::{ops::Range, path::Path};
@@ -6,17 +6,24 @@ use std::{ops::Range, path::Path};
 pub fn open_markers(source: &str, path: &Path, query: &str, limit: usize) -> Vec<Range<usize>> {
     let query = query.to_lowercase();
     let path_matches = path.to_string_lossy().to_lowercase().contains(&query);
-    Parser::new_ext(source, Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES)
-        .into_offset_iter()
-        .filter_map(|(event, range)| matches!(event, Event::TaskListMarker(false)).then_some(range))
-        .filter(|range| {
-            path_matches
-                || search::snippet(source, range)
-                    .to_lowercase()
-                    .contains(&query)
-        })
-        .take(limit)
-        .collect()
+    let offset = frontmatter::range(source).map_or(0, |range| range.end);
+    Parser::new_ext(
+        &source[offset..],
+        Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES,
+    )
+    .into_offset_iter()
+    .filter_map(|(event, range)| {
+        matches!(event, Event::TaskListMarker(false))
+            .then_some(range.start + offset..range.end + offset)
+    })
+    .filter(|range| {
+        path_matches
+            || search::snippet(source, range)
+                .to_lowercase()
+                .contains(&query)
+    })
+    .take(limit)
+    .collect()
 }
 
 pub fn toggle(
@@ -133,6 +140,14 @@ mod tests {
         assert_eq!(rt.state.edit.range(), (start, start + 3));
     }
 
+    #[test]
+    fn task_scan_ignores_front_matter() {
+        let source =
+            "---\ntags:\n  - [ ] not a task\nother: '- [ ] also not'\n---\n\n- [ ] real task\n";
+        let ranges = open_markers(source, Path::new("folder/note.md"), "", 20);
+        let start = source.rfind("[ ]").unwrap();
+        assert_eq!(ranges, vec![start..start + 3]);
+    }
     #[test]
     fn task_scan_uses_exact_marker_offsets_and_ignores_code_and_completed_items() {
         let source =

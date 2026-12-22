@@ -695,3 +695,13 @@ fn status_reflects_words_and_unsaved_edits() {
         Some("Unsaved changes")
     );
 }
+
+#[test]
+fn word_count_excludes_front_matter() {
+    let (_dir, rt) = note_runtime(
+        "---\ntitle: One two\n---\n\nThree words here\n",
+        (1000.0, 700.0),
+        false,
+    );
+    assert_eq!(element(&rt, "word-count").text.as_deref(), Some("3 words"));
+}

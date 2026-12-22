@@ -17,6 +17,23 @@ pub struct LiveEditor {
 }
 
 pub fn blocks(source: &str) -> Vec<Range<usize>> {
+    let Some(front) = crate::frontmatter::range(source) else {
+        return blocks_plain(source);
+    };
+    let end = front.end;
+    let mut ranges = Vec::new();
+    ranges.push(0..end);
+    if end < source.len() {
+        ranges.extend(
+            blocks_plain(&source[end..])
+                .into_iter()
+                .map(|range| range.start + end..range.end + end),
+        );
+    }
+    ranges
+}
+
+fn blocks_plain(source: &str) -> Vec<Range<usize>> {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
     let mut starts = vec![0];
     let mut depth = 0usize;
@@ -313,7 +330,7 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
         out.push(active.clone());
         if active.end < s.edit.text.len() {
             out.extend(
-                blocks(&s.edit.text[active.end..])
+                blocks_plain(&s.edit.text[active.end..])
                     .into_iter()
                     .map(|r| r.start + active.end..r.end + active.end),
             );
@@ -449,5 +466,39 @@ mod tests {
     fn empty_and_unclosed_fences_remain_editable_units() {
         assert_eq!(blocks(""), vec![0..0]);
         assert_eq!(blocks("```md\n# literal\n\n**literal"), vec![0..26]);
+    }
+    #[test]
+    fn front_matter_is_one_block_and_blocks_partition_all_bytes() {
+        for source in [
+            "---\ntitle: Note\ntags: [a, b]\n---\n\n# Heading\n\nBody\n",
+            "---\r\ntitle: Note\r\n---\r\n\r\nBody\r\n",
+            "---\nkey: value\n...",
+        ] {
+            let ranges = blocks(source);
+            let front = crate::frontmatter::range(source).unwrap();
+            assert_eq!(ranges[0], front);
+            assert_eq!(
+                ranges
+                    .iter()
+                    .map(|r| &source[r.clone()])
+                    .collect::<String>(),
+                source
+            );
+            assert!(ranges.windows(2).all(|w| w[0].end == w[1].start));
+        }
+    }
+    #[test]
+    fn later_rule_is_not_front_matter_in_a_suffix_slice() {
+        let note = "First\n\n---\nkey: value\n---\n\nLast\n";
+        let suffix = &note[7..];
+        assert!(crate::frontmatter::range(suffix).is_some());
+        assert!(blocks_plain(suffix).len() > 1);
+        assert_ne!(blocks_plain(suffix), vec![0..suffix.len()]);
+        let ranges = blocks(note);
+        assert_eq!(ranges.len(), 4);
+        assert_eq!(
+            ranges.iter().map(|r| &note[r.clone()]).collect::<String>(),
+            note
+        );
     }
 }

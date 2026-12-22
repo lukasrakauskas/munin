@@ -469,7 +469,9 @@ fn visible_error(s: &State) -> Option<&String> {
 }
 
 fn status(s: &State, k: &Kit) -> El {
-    let words = s.edit.text.split_whitespace().count();
+    let body = crate::frontmatter::range(&s.edit.text)
+        .map_or(s.edit.text.as_str(), |range| &s.edit.text[range.end..]);
+    let words = body.split_whitespace().count();
     let has_error = visible_error(s).is_some();
     let status = if has_error {
         "Needs attention"

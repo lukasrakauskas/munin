@@ -10,6 +10,9 @@ pub fn reading(
     block: std::ops::Range<usize>,
     images: std::rc::Rc<std::collections::BTreeMap<String, rune::Image>>,
 ) -> El {
+    if block.start == 0 && crate::frontmatter::range(source).is_some() {
+        return frontmatter_view(source, k);
+    }
     let rendered = blake3::hash(source.as_bytes());
     let style = MarkdownStyle::from_kit(k)
         .body_font(TextStyle::new(15.0, 400.0).lh(25.0))
@@ -76,16 +79,78 @@ fn code_frame(card: El, source: &str, language: Option<&str>, index: usize, k: &
         .child(card)
 }
 
+fn frontmatter_view(source: &str, k: &Kit) -> El {
+    let properties = crate::frontmatter::properties(source);
+    let tags = crate::frontmatter::tags(source);
+    let mut tags_shown = false;
+    let mut list = col()
+        .key("frontmatter-properties")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .py(2.0);
+    for (key, values) in properties {
+        let is_tags = key.eq_ignore_ascii_case("tags") || key.eq_ignore_ascii_case("tag");
+        let values = if is_tags && !tags_shown {
+            tags_shown = true;
+            tags.clone()
+        } else {
+            values
+        };
+        let mut line = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(10.0)
+            .items_start()
+            .child(text(key).font(k.ty.small).color(k.c.text_muted));
+        if is_tags {
+            for tag in values {
+                line = line.child(
+                    row()
+                        .px(7.0)
+                        .py(2.0)
+                        .radius(6.0)
+                        .fill(k.alpha(k.c.text_base, 0.07))
+                        .child(text(tag).font(k.ty.small).color(k.c.text_base)),
+                );
+            }
+        } else if !values.is_empty() {
+            line = line.child(
+                text(values.join(", "))
+                    .font(TextStyle::new(13.0, 400.0).lh(20.0))
+                    .color(k.c.text_base)
+                    .wrap()
+                    .min_w(0.0)
+                    .grow(1.0),
+            );
+        }
+        list = list.child(line);
+    }
+    list
+}
+
 pub fn source_spans(source: &str, k: &Kit) -> Vec<Span> {
     use pulldown_cmark::{Event, Options, Parser, Tag};
-    let mut spans = rune_kit::syntax::SyntaxTheme::from_kit(k)
-        .spans(&rune_kit::syntax::highlight(Some("markdown"), source), 0);
+    let front = crate::frontmatter::range(source);
+    let inside = |start: usize, end: usize| {
+        front
+            .as_ref()
+            .is_some_and(|front| start < front.end && end > front.start)
+    };
+    let mut spans: Vec<Span> = rune_kit::syntax::SyntaxTheme::from_kit(k)
+        .spans(&rune_kit::syntax::highlight(Some("markdown"), source), 0)
+        .into_iter()
+        .filter(|span| !inside(span.start as usize, span.end as usize))
+        .collect();
     for (event, range) in Parser::new_ext(
         source,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
     )
     .into_offset_iter()
     {
+        if inside(range.start, range.end) {
+            continue;
+        }
         let span = Span::new(range.start, range.end);
         let styled = match event {
             Event::Start(Tag::Strong) => span.weight(700.0),
@@ -114,6 +179,24 @@ mod tests {
             .iter()
             .filter(|s| s.start <= index && s.end >= index + needle.len() as u32)
             .collect()
+    }
+    #[test]
+    fn source_spans_do_not_style_front_matter_as_heading_or_rule() {
+        let source = "---\ntitle: Hello\ntags: [one, two]\n---\n\n# Real heading\n";
+        let spans = source_spans(source, &Kit::neutral(false));
+        let front = crate::frontmatter::range(source).unwrap();
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.end as usize <= front.start || s.start as usize >= front.end)
+        );
+        assert!(at(&spans, source, "title").is_empty());
+        assert!(at(&spans, source, "Hello").is_empty());
+        assert!(
+            at(&spans, source, "Real heading")
+                .iter()
+                .any(|s| s.size.is_some())
+        );
     }
     #[test]
     fn source_styles_nested_unicode_emphasis_without_changing_offsets() {
