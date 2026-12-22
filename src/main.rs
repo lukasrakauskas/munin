@@ -92,6 +92,7 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
                 let mut next = State::restore(Some(path), None);
                 next.theme = s.theme;
                 next.sidebar = s.sidebar;
+                let _ = s.recovery.flush();
                 next.recovery = std::mem::take(&mut s.recovery);
                 *s = next;
                 remember(s);
@@ -225,8 +226,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let recovery_changed = s.recovery.poll();
     if s.recovery.pending.is_some() {
-        return false;
+        return recovery_changed;
     }
     let was_conflicted = s.recovery.conflict;
     let sync_changed = if s.check_recovered_disk().is_ok() {
@@ -240,15 +242,15 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let search_changed = search::poll(s, clock, tx);
     let replace_changed = replace::poll(s, tx);
     if s.sync.enabled() {
-        return sync_changed || search_changed || replace_changed;
+        return recovery_changed || sync_changed || search_changed || replace_changed;
     }
     let Some(when) = s.changed_at else {
-        return sync_changed || search_changed || replace_changed;
+        return recovery_changed || sync_changed || search_changed || replace_changed;
     };
     let delay = Duration::from_millis(700);
     if when.elapsed() < delay {
         tx.wake_after(delay - when.elapsed());
-        return sync_changed || search_changed || replace_changed;
+        return recovery_changed || sync_changed || search_changed || replace_changed;
     }
     s.changed_at = None;
     let r = s.save();
@@ -262,7 +264,10 @@ fn main() {
     let spec = AppSpec {
         on_key: Some(key),
         poll: Some(poll),
-        setup: Some(|s, waker| s.attachment_preview.setup(waker)),
+        setup: Some(|s, waker| {
+            s.recovery.setup(waker.clone());
+            s.attachment_preview.setup(waker);
+        }),
         ..AppSpec::new("Munin", (1000.0, 700.0), init, view)
     };
     App::new(spec)
@@ -272,11 +277,13 @@ fn main() {
                 && let Err(e) = s.save()
             {
                 s.checkpoint();
+                let _ = s.recovery.flush();
                 eprintln!("Munin: {e}");
                 if let Some(warning) = &s.recovery.warning {
                     eprintln!("Munin: {warning}");
                 }
             }
+            let _ = s.recovery.flush();
             remember(s);
         })
         .run();
