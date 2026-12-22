@@ -7,6 +7,7 @@ use rune_kit::Kit;
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     rc::Rc,
 };
 
@@ -25,7 +26,9 @@ fn embed(s: &State, input: El, widget: &Widget, k: &Kit, width: f32, images: &Im
                 .key(format!("rule-{}", range.start))
                 .w_full()
                 .items_center()
-                .on_press(move |s: &mut State, tx: &mut Tx| edit_at(s, range.start, tx))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::press::edit_at(s, range.start, tx)
+                })
                 .child(el().w_full().h(1.0).fill(k.c.border_base)),
         );
     }
@@ -39,7 +42,9 @@ fn embed(s: &State, input: El, widget: &Widget, k: &Kit, width: f32, images: &Im
             .w_full()
             .min_w(0.0)
             .pb(8.0)
-            .on_press(move |s: &mut State, tx: &mut Tx| edit_at(s, range.start, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                crate::press::edit_block(s, range.clone(), tx)
+            })
             .on_layout_tx(move |s: &mut State, rect, tx| {
                 let known = s.embed_heights.get(&id);
                 if known.is_none_or(|height| (height - rect[3]).abs() > 0.5) {
@@ -67,13 +72,15 @@ fn embed(s: &State, input: El, widget: &Widget, k: &Kit, width: f32, images: &Im
     }
 }
 
-fn edit_at(s: &mut State, byte: usize, tx: &mut Tx) {
-    s.edit.set_caret(byte);
-    s.edit.focused = true;
-    tx.focus("input", false);
-}
-
 fn press_link(s: &mut State, id: &str, tx: &mut Tx) {
+    if let Some(at) = id.strip_prefix("task:") {
+        if tx.press_point().is_none()
+            && let Ok(at) = at.parse()
+        {
+            crate::tasks::toggle_at(s, at, tx);
+        }
+        return;
+    }
     crate::live::blur(s);
     if let Some(start) = id.strip_prefix("copy:") {
         if let Some(code) = start
@@ -82,10 +89,6 @@ fn press_link(s: &mut State, id: &str, tx: &mut Tx) {
             .and_then(|start| decor::code(&s.edit.text, start))
         {
             tx.copy(code);
-        }
-    } else if let Some(at) = id.strip_prefix("task:") {
-        if let Ok(at) = at.parse::<usize>() {
-            crate::tasks::toggle_at(s, at, tx);
         }
     } else if let Some(tag) = id.strip_prefix("tag:") {
         crate::launcher::open_tag(s, tag);
@@ -143,11 +146,7 @@ fn enter_embed(s: &mut State, _: &mut Tx) {
     }
 }
 
-fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
-    let selection = s.edit.focused.then(|| {
-        let (start, end) = s.edit.range();
-        start..end
-    });
+fn document(s: &State, selection: Option<Range<usize>>, k: &Kit, width: f32, images: Images) -> El {
     let visible = s.visible.borrow();
     let parts = visible.parts(&s.edit);
     let look = decor::decorate(&s.edit.text, &parts, selection, width, k, &visible.outline);
@@ -177,6 +176,8 @@ fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
         .decorations(look.spans)
         .text_highlights(crate::live::scroll_targets(&s.edit))
         .on_link(press_link)
+        .on_pressing_change(crate::press::changed)
+        .on_input_press(crate::press::started)
         .on_input_paste(crate::attachments::paste)
         .on_input_key(input_key)
         .on_input_selection(enter_embed)
@@ -192,6 +193,7 @@ fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
 pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
     let width = s.reading_width;
     s.visible.borrow_mut().sync(&s.edit.text, width);
+    let place = s.press.borrow_mut().show(&s.edit);
     let images: Images = Rc::new(
         s.workspace
             .as_deref()
@@ -209,7 +211,7 @@ pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
             &s.workspace,
             &s.current,
         ),
-        (s.edit.anchor, s.edit.focus, s.edit.focused),
+        (s.edit.anchor, s.edit.focus, s.edit.focused, place),
         s.edit
             .secondary_carets()
             .map(|(anchor, focus, _)| (anchor, focus))
@@ -224,7 +226,9 @@ pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
             .map(|(url, image)| (url.clone(), image.id(), image.size().is_some()))
             .collect::<Vec<_>>(),
     );
-    let document = memo("document", version, || document(s, k, width, images));
+    let document = memo("document", version, || {
+        document(s, place.selection(), k, width, images)
+    });
     let content = row().w_full().px(GUTTER).py(32.0).child(
         col()
             .w_full()
@@ -251,6 +255,10 @@ pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
         })
         .scroll_margin(24.0)
         .on_scroll_offset_state(crate::visible::scrolled)
+        .on_layout_tx(|s: &mut State, rect, tx| {
+            s.press.get_mut().top = rect[1];
+            tx.live_only();
+        })
         .on_press(|s: &mut State, tx: &mut Tx| {
             if s.dialog.is_none() {
                 crate::live::focus(s);

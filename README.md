@@ -16,7 +16,7 @@ Enter continues a list, task list or quote, and ends it on an empty item. Tab an
 
 Fenced code blocks have a **Copy** button, also inside quotes and lists. It copies the code without the fences and does not move the caret. [Code-copy preview](docs/images/markdown-copy-dark.png).
 
-Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Click a rendered task checkbox to update its Markdown. Undo restores its previous state. Choose **Workspace tasks** in the launcher to find open tasks by text or note path, then select a task to jump to its marker.
+Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Click a checkbox to check or uncheck it; the caret stays where it was. To edit the marker itself, move the caret into it with the arrow keys. Click a table cell to edit its source with the caret at the clicked character. Undo restores its previous state. Choose **Workspace tasks** in the launcher to find open tasks by text or note path, then select a task to jump to its marker.
 
 [Dark live preview](docs/images/workspace-dark.png) · [Table editing](docs/images/live-table-edit.png) · [Narrow layout](docs/images/workspace-narrow.png) · [Sample note](docs/examples/rendered-note.md)
 

@@ -67,6 +67,13 @@ pub fn toggle(
     live::changed(s, tx);
 }
 
+pub fn marker_at(source: &str, byte: usize) -> Option<usize> {
+    Parser::new_ext(source, crate::decor::options())
+        .into_offset_iter()
+        .find(|(event, range)| matches!(event, Event::TaskListMarker(_)) && range.contains(&byte))
+        .map(|(_, range)| range.start)
+}
+
 pub fn toggle_at(s: &mut State, start: usize, tx: &mut Tx) {
     let mark = match s.edit.text.get(start..start + 3) {
         Some("[ ]") => "x",
