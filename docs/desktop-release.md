@@ -1,6 +1,6 @@
 # Desktop release checklist
 
-Tag the commit with the version in `Cargo.toml`, for example `v0.1.0`. The Desktop release workflow builds the Linux x86-64 archive, checks that the packaged binary can render and open a native X11 window, and uploads the archive and SHA-256 checksum to a draft GitHub release.
+Tag the commit with the version in `Cargo.toml`, for example `v0.1.0`. The Desktop release workflow builds the Linux x86-64 archive, the macOS app for Apple silicon and Intel, and the Windows x86-64 archive. It checks that each packaged binary can render, opens a native X11 window on Linux, and uploads the archives and SHA-256 checksums to a draft GitHub release.
 
 Before publishing a draft, download its package on a clean Ubuntu 24.04 desktop with a Vulkan driver and a working desktop portal. Use two clean desktops or VMs on the same LAN for pairing. Install the archive using the README instructions without a Rust toolchain or source checkout.
 
@@ -11,7 +11,7 @@ Before publishing a draft, download its package on a clean Ubuntu 24.04 desktop 
 5. On each device, open a separate workspace and enable device sync. Pair using **Find nearby devices**, compare the fingerprints, and accept on both devices. Verify that the saved note arrives and that an edit on the second device arrives on the first.
 6. Record the tag, package checksum, platform, and observed results in the release notes. Publish the draft after the checks pass.
 
-For Windows and macOS, add the platform package to the workflow and repeat these checks on the corresponding native desktops before listing those downloads.
+Repeat these checks with the Windows and macOS packages on the corresponding native desktops before you publish those downloads. The macOS app has an ad-hoc signature and is not notarized; the Windows binary is not signed. Record the Gatekeeper and SmartScreen steps that were necessary.
 
 ## Initial Linux validation
 
