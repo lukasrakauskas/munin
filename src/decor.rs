@@ -654,14 +654,14 @@ pub fn decorate(
         .collect();
     let mut lists = Vec::new();
     let mut quotes = 0;
-    let mut skip = None;
+    let mut skip: Option<Range<usize>> = None;
     let mut open: Option<OpenLink> = None;
     for (index, (event, range)) in events.iter().enumerate() {
-        if let Some(end) = skip {
-            if range.start < end {
-                continue;
-            }
-            skip = None;
+        if skip
+            .as_ref()
+            .is_some_and(|skip| skip.contains(&range.start))
+        {
+            continue;
         }
         if let Some(link) = &mut open
             && *range != link.range
@@ -740,15 +740,15 @@ pub fn decorate(
                     range.clone(),
                     matches!(link_type, LinkType::WikiLink { .. }),
                 );
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::Table(_)) => {
                 p.embed(range.clone(), Embed::Markdown, false);
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::MetadataBlock(_)) => {
                 p.embed(range.clone(), Embed::Properties, false);
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let language = match kind {
@@ -759,7 +759,7 @@ pub fn decorate(
                     pulldown_cmark::CodeBlockKind::Indented => None,
                 };
                 p.fence(range.clone(), language);
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 p.quote(range.clone(), quotes);
