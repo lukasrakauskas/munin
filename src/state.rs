@@ -30,7 +30,7 @@ pub struct State {
     pub files: TreeModel<FileNode<()>>,
     pub error: Option<String>,
     pub sidebar: bool,
-    pub live: crate::live::LiveEditor,
+    pub arrow_from: Option<usize>,
     pub launcher: crate::launcher::Launcher,
     pub recents: Vec<PathBuf>,
     pub pins: Vec<PathBuf>,
@@ -38,6 +38,7 @@ pub struct State {
     pub navigation: crate::navigation::Navigation,
     pub viewport: (f32, f32),
     pub reading_width: f32,
+    pub embed_heights: std::collections::HashMap<u64, f32>,
     pub theme: u8,
     pub dialog: Option<Dialog>,
     pub dialog_target: Option<PathBuf>,
@@ -142,7 +143,7 @@ impl State {
                 .err()
                 .map(|err| format!("Could not load pins: {err}")),
             sidebar: true,
-            live: crate::live::LiveEditor::default(),
+            arrow_from: None,
             launcher: crate::launcher::Launcher::default(),
             recents: Vec::new(),
             pins: pins.ok().flatten().unwrap_or_default(),
@@ -150,6 +151,7 @@ impl State {
             navigation: crate::navigation::Navigation::default(),
             viewport: (1000.0, 700.0),
             reading_width: 640.0,
+            embed_heights: Default::default(),
             theme: 0,
             dialog: None,
             dialog_target: None,
@@ -271,7 +273,6 @@ impl State {
         file.persist_noclobber(path).map_err(|err| err.error)?;
         self.refresh()?;
         self.open_file(rel)?;
-        self.live = crate::live::LiveEditor::default();
         Ok(())
     }
     pub fn create_folder(&mut self, name: &str) -> io::Result<()> {
@@ -402,7 +403,6 @@ impl State {
             self.edit.text = text.clone();
             self.edit.set_selection(anchor, focus);
             self.saved = text;
-            self.live = crate::live::LiveEditor::default();
             Ok(())
         })();
         let links = match links {
@@ -443,7 +443,6 @@ impl State {
                 self.history = None;
                 self.current = None;
                 self.edit = TextEdit::new("");
-                self.live = crate::live::LiveEditor::default();
                 self.saved.clear();
             }
         } else {
@@ -493,7 +492,6 @@ impl State {
         self.history = None;
         self.current = None;
         self.edit = TextEdit::new("");
-        self.live = crate::live::LiveEditor::default();
         self.saved.clear();
         self.refresh()
     }
@@ -732,7 +730,6 @@ impl State {
         }
         let text = std::fs::read_to_string(full)?;
         self.edit = TextEdit::new(&text);
-        self.live = crate::live::LiveEditor::default();
         self.saved = text;
         self.current = Some(path.to_path_buf());
         self.settings = false;

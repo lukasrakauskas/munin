@@ -5,13 +5,20 @@ pub fn inline(source: &str) -> Vec<(String, Range<usize>)> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_WIKILINKS
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let events: Vec<_> = Parser::new_ext(source, options)
+        .into_offset_iter()
+        .collect();
+    from_events(source, &events)
+}
+
+pub fn from_events(source: &str, events: &[(Event, Range<usize>)]) -> Vec<(String, Range<usize>)> {
     let front = crate::frontmatter::range(source);
     let mut out = Vec::new();
     let mut links = 0usize;
     let mut images = 0usize;
     let mut code = 0usize;
     let mut metadata = 0usize;
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+    for (event, range) in events {
         match event {
             Event::Start(Tag::Link { .. }) => links += 1,
             Event::End(TagEnd::Link) => links = links.saturating_sub(1),
@@ -28,7 +35,7 @@ pub fn inline(source: &str) -> Vec<(String, Range<usize>)> {
                 {
                     continue;
                 }
-                scan(source, &range, &mut out);
+                scan(source, range, &mut out);
             }
             _ => {}
         }

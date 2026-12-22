@@ -174,7 +174,7 @@ pub fn registry() -> Vec<Command> {
         ),
         (
             Edit,
-            "Edit / finish current block",
+            "Start / stop editing",
             Some("mod+e"),
             "source live preview",
         ),
@@ -366,16 +366,8 @@ pub(super) fn mutate(s: &mut State, tx: &mut Tx, f: impl FnOnce(&mut rune::TextE
     if s.current.is_none() {
         return;
     }
-    live::sync_selection(s);
-    let full = s.live.full;
     s.edit.undo_group(f);
-    if full {
-        s.live = crate::live::LiveEditor::default();
-        s.live.full = true;
-        s.edit.focused = true;
-    } else {
-        live::restore_selection(s);
-    }
+    live::focus(s);
     live::changed(s, tx);
     tx.scroll_into_view("input");
 }
@@ -484,10 +476,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Bold => mutate(s, tx, |d| mark(d, "**")),
         Italic => mutate(s, tx, |d| mark(d, "*")),
         Code => mutate(s, tx, |d| mark(d, "`")),
-        Link => {
-            live::sync_selection(s);
-            launcher::open(s, Scope::Link);
-        }
+        Link => launcher::open(s, Scope::Link),
         Backlinks => launcher::open(s, Scope::Backlinks),
         Back => crate::navigation::step(s, false, tx),
         Forward => crate::navigation::step(s, true, tx),

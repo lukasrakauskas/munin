@@ -67,6 +67,25 @@ pub fn toggle(
     live::changed(s, tx);
 }
 
+pub fn toggle_at(s: &mut State, start: usize, tx: &mut Tx) {
+    let mark = match s.edit.text.get(start..start + 3) {
+        Some("[ ]") => "x",
+        Some("[x]" | "[X]") => " ",
+        _ => {
+            s.error = Some("The Markdown task marker could not be updated.".into());
+            return;
+        }
+    };
+    let (anchor, caret) = (s.edit.anchor, s.edit.focus);
+    s.edit.undo_group(|doc| {
+        doc.set_selection(start + 1, start + 2);
+        doc.insert(mark);
+        doc.set_selection(anchor, caret);
+    });
+    s.error = None;
+    live::changed(s, tx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,7 +117,7 @@ mod tests {
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         rt.frame(0.1);
         assert_eq!(rt.state.edit.text, "- [ ] first 🐦\r\n  - [x] second\r\n");
-        assert!(rt.state.live.range.is_none());
+        assert!(!rt.state.edit.focused);
         rt.update(|s, tx| live::history(s, false, tx));
         assert_eq!(rt.state.edit.text, original);
     }

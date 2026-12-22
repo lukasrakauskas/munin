@@ -58,7 +58,7 @@ pub fn start_dialog(s: &mut State, dialog: Dialog) {
     s.context = None;
     s.launcher.open = false;
     s.launcher.query.focused = false;
-    live::pause(s);
+    live::blur(s);
     s.input = TextEdit::new("");
     s.input.focused = true;
 }

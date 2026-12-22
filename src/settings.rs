@@ -62,7 +62,7 @@ pub fn open(s: &mut State) {
     s.launcher.open = false;
     s.launcher.query.focused = false;
     s.input.focused = false;
-    live::pause(s);
+    live::blur(s);
 }
 pub fn close(s: &mut State) {
     s.settings = false;

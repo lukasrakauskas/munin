@@ -4,9 +4,13 @@
 
 Munin uses the pinned Rune/RuneKit stack with native Markdown/Mermaid rendering. There is one editor viewport with continuous light/dark background and aligned inner gutters. No separate Write/Read toolbar remains.
 
-`src/live.rs` partitions the source into top-level block ranges using pulldown-cmark. Inactive blocks render normally; the active block edits its exact source in place. Separator newlines stay in a byte-preserving suffix rather than expanding the native input's visual height. Changes patch the canonical `State.edit` with a grouped undo step. Source is never reserialized. A pre-edit binding read captures the correct caret for undo; post-edit reads do not overwrite that snapshot. CRLF, Unicode, tables, fences and IME are covered by tests.
+`src/editor.rs` shows the whole note in one native text input over `State.edit`. `src/decor.rs` parses the note with pulldown-cmark and returns only presentation: text styles, reserved marker space, concealed ranges, line fills, links and block widgets. The source is never reserialized. `src/typing.rs` handles list, task and quote continuation and indentation. `src/live.rs` handles focus, saving after a change and undo.
 
-Whole-document selection uses the same viewport with a native source input, not another pane. Escape returns to live rendering. This provides native document-wide copy/cut/paste and selection without pretending the block renderer is CodeMirror. Active blocks expose their Markdown, including table and diagram source; this is block-level live preview, not complete Obsidian feature parity.
+Marks keep their width and change only their color, so moving the caret does not move text. Tables, images, diagrams, rules and front matter are widgets that replace their concealed source until the caret enters them. Tests in `src/live_tests.rs` compare the layout with and without the caret in each mark, and cover CRLF, Unicode, IME, clipboard and undo.
+
+Rune details that this code depends on: link ranges in a text input use displayed text offsets, so `decorate` converts them after concealment. Links must be added after line widgets, because adding a widget rebuilds the text. Widgets are added before the styles, and their measured heights are reused, because both have a large effect on typing speed in long notes.
+
+Headings inside the text input have no separate heading role for screen readers. **Note outline** lists them.
 
 `src/commands.rs` is the shared action registry and shortcut dispatcher. `src/launcher.rs` uses RuneKit Dialog/TextInput and styled listbox primitives. RuneKit's Palette module contains theme colors, not a command palette; its Combobox was inspected too, but its anchored select interaction is not the centered file/action launcher needed here. Files are snapshotted when opening the launcher; queries do not rescan the filesystem. Recents are session-local and update on renames.
 
@@ -30,7 +34,7 @@ Current local verification: formatting, **121 default Rust tests** (plus three h
 
 Red→green observations include missing live rendering, missing command palette/shortcuts, source separator height, undo caret restoration, document-end navigation, forward deletion at a block boundary and stale recent paths after folder rename. Author self-review only; no subagents or independent reviewer were used.
 
-Current screenshots under `docs/images/` are actual application renders: live light/dark, active paragraph/table source surrounded by rendered content, palette light/dark, file switcher, narrow layout, context menu, welcome, hidden sidebar and long-note scrolling. Rendering used Mesa software Vulkan on Linux. Hex was cloned at `/home/rake/dev/hex` for design reference; no Hex source was vendored.
+Current screenshots under `docs/images/` are actual application renders: live light/dark, caret in bold text, table and diagram source surrounded by rendered content, palette light/dark, file switcher, narrow layout, context menu, welcome, hidden sidebar and long-note scrolling. Rendering used Mesa software Vulkan on Linux. Hex was cloned at `/home/rake/dev/hex` for design reference; no Hex source was vendored.
 
 ## Device sync verification
 
@@ -54,7 +58,7 @@ Verification is local on Linux. Isolated transport tests use two real iroh endpo
 
 Long invitation text now lives inside a fixed-height scroll viewport with an explicit selection highlight. Copy/Revoke are adjacent outside that viewport. A regression uses a 6,407-character synthetic invitation at 430px and 1000px widths, selects the whole code, verifies its visible bounds, copies the entire secret through the actual memory clipboard, and revokes it without modifying the note. Native secret clipboard expiry is retained.
 
-Markdown code frames have separate language/Copy headers. Clipboard tests cover multiple fenced blocks, Unicode, tabs, spaces, nested quotes and indented code. Copy does not activate a live block, alter the document or mark it dirty. The indented-code regression exposed a parser boundary starting after the first line's indentation; live block partitioning now retains that indentation with its code block.
+Fenced code shows its language and Copy in place of the opening fence. Clipboard tests cover multiple fenced blocks, Unicode, tabs, spaces and nested quotes. Copy does not start editing, alter the document or mark it dirty. Indented code has no Copy control.
 
 Actual captures: [clipped invitation selection with visible actions](images/sync-invitation-selection-light.png) and [Markdown copy headers](images/markdown-copy-dark.png). The pictured invitation was generated in a disposable process and invalidated when that process closed; it is not an active grant. No private device key is pictured.
 
@@ -103,6 +107,6 @@ Use [`examples/rendered-note.md`](examples/rendered-note.md) as a fixture. To op
 {"events":[{"t":0.1,"type":"key","name":"k","cmd":true,"ctrl":true},{"t":0.2,"type":"type","text":"note"}]}
 ```
 
-Pass `--script palette.json --at 1.2`. For live block activation, tap its `live-block-<source-byte-start>` key; identify keys in `--tree`. A wheel event with `key: "editor-scroll"` and negative `dy` scrolls the document. Optional software GPU override: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` (distribution dependent).
+Pass `--script palette.json --at 1.2`. To open the source of a table, image, diagram or properties, tap its `embed-<source-byte-start>` key; identify keys in `--tree`. A wheel event with `key: "editor-scroll"` and negative `dy` scrolls the document. Optional software GPU override: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` (distribution dependent).
 
 This host has the XKB runtime but not its development linker symlink. Checks use a temporary `/tmp/munin-native-libs/libxkbcommon.so` symlink to the installed `libxkbcommon.so.0`, with `LIBRARY_PATH=/tmp/munin-native-libs`. No system files were changed.

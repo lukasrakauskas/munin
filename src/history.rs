@@ -565,7 +565,7 @@ impl State {
             entries,
             selected,
         });
-        live::pause(self);
+        live::blur(self);
         Ok(())
     }
 

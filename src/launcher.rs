@@ -57,7 +57,7 @@ pub struct ResultRow {
 }
 
 pub fn open(s: &mut State, scope: Scope) {
-    live::pause(s);
+    live::blur(s);
     s.context = None;
     s.dialog = None;
     s.dialog_target = None;
@@ -315,7 +315,7 @@ pub(crate) fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
             s.launcher.open = false;
             s.launcher.query.focused = false;
             crate::report(s, Ok(()));
-            live::at(s, 0);
+            live::focus(s);
             tx.scroll_to_y("editor-scroll", 0.0);
             tx.focus("input", false);
         }
@@ -384,7 +384,7 @@ fn open_hit(s: &mut State, hit: &Hit) -> std::io::Result<()> {
 fn jump(s: &mut State, range: Range<usize>, tx: &mut Tx) {
     close(s);
     s.edit.set_selection(range.start, range.end);
-    live::restore_selection(s);
+    live::focus(s);
     tx.scroll_key_to("editor-selection", 48.0);
     tx.focus("input", false);
 }

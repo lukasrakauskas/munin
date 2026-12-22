@@ -3,7 +3,9 @@ mod backup;
 mod capture;
 mod commands;
 mod context;
+mod decor;
 mod dialog;
+mod editor;
 #[cfg(test)]
 mod entry_tests;
 mod export;
@@ -33,6 +35,7 @@ mod sync_ui_tests;
 mod tags;
 mod tasks;
 mod theme;
+mod typing;
 mod ui;
 use dialog::dismiss_dialog;
 use ui::view;
@@ -119,7 +122,6 @@ fn close_note(s: &mut State) {
             s.history = None;
             s.files.clear_selection();
             s.edit = TextEdit::new("");
-            s.live = live::LiveEditor::default();
             s.saved.clear();
             remember(s);
         }

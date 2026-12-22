@@ -2,7 +2,7 @@ use super::banners::visible_error;
 use super::{GUTTER, LOGO, PANEL, PLUS, RENAME, TRASH, action};
 use crate::dialog::{Dialog, start_dialog};
 use crate::{choose_folder, key, state::State};
-use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, text, text_input};
+use rune::{El, TextStyle, col, el, icon, row, text};
 use rune_kit::{Button, Kit, glyphs};
 
 pub(super) fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
@@ -91,71 +91,6 @@ pub(super) fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
             );
     }
     header
-}
-
-pub(crate) fn editor(s: &State, k: &Kit) -> El {
-    // One bounded viewport, with gutters INSIDE its content. No auto-growing form shell:
-    // both the painted surface and scroll hit area fill the available pane.
-    let viewport = col()
-        .key("editor-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .fill(k.c.page)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_margin(24.0)
-        .on_press(|s: &mut State, tx: &mut rune::Tx| {
-            if s.dialog.is_none() {
-                s.live.full = true;
-                tx.focus("input", false);
-            }
-        })
-        .role("group")
-        .label("Writing area")
-        .child(
-            col().w_full().px(GUTTER).py(24.0).child(
-                text_input(&s.edit, TextStyle::new(15.0, 400.0).lh(24.0))
-                    .key("input")
-                    .label("Markdown note")
-                    .w_full()
-                    .min_w(0.0)
-                    .min_h(24.0)
-                    .color(k.c.text_base)
-                    .caret(k.c.text_accent, k.selection())
-                    .placeholder("Let your thoughts take shape…", k.c.text_muted)
-                    .wrap_anywhere()
-                    .decorations(crate::markdown::source_spans(&s.edit.text, k))
-                    .text_highlights(crate::live::selection_target(&s.edit))
-                    .on_edit(|s: &mut State| &mut s.edit)
-                    .on_input_paste(crate::attachments::paste)
-                    .on_input_key(|s: &mut State, ev, tx| {
-                        if ev.key == rune::Key::Escape && s.dialog.is_none() {
-                            crate::live::blur(s);
-                            return true;
-                        }
-                        if ev.key == rune::Key::Enter && ev.mods == rune::Mods::default() {
-                            s.edit.key(
-                                &rune::KeyEvent {
-                                    key: rune::Key::Enter,
-                                    mods: rune::Mods {
-                                        shift: true,
-                                        ..Default::default()
-                                    },
-                                },
-                                None,
-                            );
-                            crate::live::changed(s, tx);
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .on_input_change(crate::live::changed),
-            ),
-        );
-    s.navigation.watch_scroll(viewport)
 }
 
 pub(super) fn status(s: &State, k: &Kit) -> El {

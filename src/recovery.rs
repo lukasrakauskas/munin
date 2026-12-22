@@ -1,5 +1,5 @@
 //! App-local checkpoints for the active unsaved note.
-use crate::{live, state::State, sync};
+use crate::{state::State, sync};
 use rune::TextEdit;
 use std::{
     io::{self, Write},
@@ -481,7 +481,6 @@ impl State {
         self.current = Some(data.file);
         self.saved = data.saved;
         self.edit = TextEdit::new(data.text);
-        self.live = live::LiveEditor::default();
         sync::capture(self);
         Ok(())
     }
@@ -512,7 +511,6 @@ impl State {
         self.recovery.review = None;
         self.recovery.set_warning(None);
         self.changed_at = None;
-        self.live = live::LiveEditor::default();
         self.saved.clear();
         self.edit = TextEdit::new("");
         if let Some(text) = disk {
@@ -619,7 +617,7 @@ mod tests {
         let mut state = State::restore(Some(root.to_path_buf()), Some("note.md".into()));
         state.configure_recovery(checkpoint.to_path_buf());
         state.edit.text = "unsaved 🐦".into();
-        live::changed(&mut state, &mut rune::Tx::default());
+        crate::live::changed(&mut state, &mut rune::Tx::default());
         state.recovery.flush().unwrap();
         assert!(checkpoint.is_file());
         assert_eq!(
@@ -704,7 +702,7 @@ mod tests {
         state.configure_recovery(checkpoint.clone());
         for i in 0..50 {
             state.edit.text = format!("draft {i}");
-            live::changed(&mut state, &mut rune::Tx::default());
+            crate::live::changed(&mut state, &mut rune::Tx::default());
         }
         state.recovery.flush().unwrap();
         let data: Checkpoint =
@@ -720,7 +718,7 @@ mod tests {
         let mut state = State::restore(Some(dir.path().to_path_buf()), Some("note.md".into()));
         state.configure_recovery(checkpoint.clone());
         state.edit.text = "unsaved".into();
-        live::changed(&mut state, &mut rune::Tx::default());
+        crate::live::changed(&mut state, &mut rune::Tx::default());
         state.save().unwrap();
         state.recovery.flush().unwrap();
         assert!(!checkpoint.exists());
@@ -745,7 +743,7 @@ mod tests {
         let mut state = State::restore(Some(dir.path().to_path_buf()), Some("note.md".into()));
         state.configure_recovery(checkpoint);
         state.edit.text = "unsaved".into();
-        live::changed(&mut state, &mut rune::Tx::default());
+        crate::live::changed(&mut state, &mut rune::Tx::default());
         assert!(state.recovery.flush().is_err());
         assert!(state.recovery.poll());
         assert!(
@@ -765,7 +763,7 @@ mod tests {
         permissions.set_readonly(false);
         std::fs::set_permissions(&read_only, permissions).unwrap();
         state.edit.text = "newer".into();
-        live::changed(&mut state, &mut rune::Tx::default());
+        crate::live::changed(&mut state, &mut rune::Tx::default());
         state.recovery.flush().unwrap();
         assert!(state.recovery.poll());
         assert!(state.recovery.warning.is_none());
@@ -780,7 +778,7 @@ mod tests {
             let mut state = State::restore(Some(dir.path().to_path_buf()), Some("note.md".into()));
             state.configure_recovery(checkpoint.clone());
             state.edit.text = "dropped".into();
-            live::changed(&mut state, &mut rune::Tx::default());
+            crate::live::changed(&mut state, &mut rune::Tx::default());
         }
         let data: Checkpoint =
             serde_json::from_str(&std::fs::read_to_string(&checkpoint).unwrap()).unwrap();
