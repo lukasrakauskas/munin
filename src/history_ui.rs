@@ -128,7 +128,7 @@ pub fn view(s: &State, k: &Kit) -> El {
             actions = actions.child(
                 Button::new("Copy text")
                     .variant(ButtonVariant::Ghost)
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         if let Some((_, text)) =
                             s.history.as_ref().and_then(|p| p.selected.as_ref())
                         {

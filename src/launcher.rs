@@ -495,7 +495,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                         ButtonVariant::GhostMuted
                     })
                     .disabled(scope == Scope::Workspace && s.workspace.is_none())
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         if s.launcher.scope == scope {
                             return;
                         }
@@ -633,7 +633,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
             .child(text(result.hint).font(k.ty.small).color(k.c.text_muted));
         if result.enabled {
             item = item
-                .on_press_tx(move |s: &mut State, tx| choose_target(s, result.target.clone(), tx))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    choose_target(s, result.target.clone(), tx)
+                })
                 .role("option");
         } else {
             item = item.disabled(true).layer_opacity(0.45);

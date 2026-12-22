@@ -71,7 +71,9 @@ fn code_frame(card: El, source: &str, language: Option<&str>, index: usize, k: &
                         .icon(&glyphs::COPY)
                         .help("Copy code to clipboard")
                         .variant(ButtonVariant::GhostMuted)
-                        .on_press_tx(move |_: &mut crate::state::State, tx| tx.copy(source.clone()))
+                        .on_press(move |_: &mut crate::state::State, tx: &mut rune::Tx| {
+                            tx.copy(source.clone())
+                        })
                         .build(k)
                         .key(format!("copy-code-{index}")),
                 ),
@@ -144,7 +146,10 @@ pub fn source_spans(source: &str, k: &Kit) -> Vec<Span> {
             .is_some_and(|front| start < front.end && end > front.start)
     };
     let mut spans: Vec<Span> = rune_kit::syntax::SyntaxTheme::from_kit(k)
-        .spans(&rune_kit::syntax::highlight(Some("markdown"), source), 0)
+        .spans(
+            &rune_kit::syntax::Highlighter::builtin().highlight(Some("markdown"), source),
+            0,
+        )
         .into_iter()
         .filter(|span| !inside(span.start as usize, span.end as usize))
         .collect();

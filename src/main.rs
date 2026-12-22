@@ -552,7 +552,11 @@ mod tests {
     }
     #[test]
     fn markdown_highlighter_finds_heading() {
-        assert!(!rune_kit::syntax::highlight(Some("markdown"), "# Heading\n").is_empty());
+        assert!(
+            !rune_kit::syntax::Highlighter::builtin()
+                .highlight(Some("markdown"), "# Heading\n")
+                .is_empty()
+        );
     }
     #[test]
     fn empty_window_has_sidebar_and_writing_surface() {

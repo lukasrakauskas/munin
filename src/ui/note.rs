@@ -71,7 +71,7 @@ pub(super) fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
             )
             .child(
                 action(&glyphs::CLOSE, "Close note · Mod+W")
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         key(
                             s,
                             &rune::KeyEvent {
@@ -106,7 +106,7 @@ pub(crate) fn editor(s: &State, k: &Kit) -> El {
             stick_bottom: false,
         })
         .scroll_margin(24.0)
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             if s.dialog.is_none() {
                 s.live.full = true;
                 tx.focus("input", false);
@@ -254,7 +254,7 @@ pub(super) fn empty(s: &State, k: &Kit) -> El {
         } else {
             Button::new("Open a folder")
                 .icon(&glyphs::FOLDER_OPEN)
-                .on_press_tx(|s: &mut State, tx| choose_folder(s, tx))
+                .on_press(|s: &mut State, tx: &mut rune::Tx| choose_folder(s, tx))
                 .build(k)
         })
         .child(

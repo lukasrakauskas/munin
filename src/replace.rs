@@ -356,7 +356,7 @@ fn apply(s: &mut State, tx: &mut Tx) {
     tx.scroll_to_y("replace-scroll", 0.0);
 }
 
-fn status_text(label: impl Into<String>, k: &Kit) -> El {
+fn status_text(label: impl rune::IntoTextStr, k: &Kit) -> El {
     text(label)
         .w_full()
         .font(k.ty.small)
@@ -595,7 +595,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                             replace.find.text.is_empty()
                                 || matches!(replace.phase, Phase::Loading(_)),
                         )
-                        .on_press_tx(start_preview)
+                        .on_press(start_preview)
                         .build(k)
                         .key("replace-preview"),
                 )
@@ -603,7 +603,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                     Button::new("Apply selected")
                         .variant(ButtonVariant::Neutral)
                         .disabled(selected == 0)
-                        .on_press_tx(apply)
+                        .on_press(apply)
                         .build(k)
                         .key("replace-apply"),
                 )

@@ -397,7 +397,7 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
             let caret = source.trim_end().len();
             let target = range.clone();
             unit = unit
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     activate(s, target.clone(), caret);
                     tx.focus("input", false);
                 })
@@ -433,7 +433,7 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
             stick_bottom: false,
         })
         .scroll_margin(24.0)
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             focus(s);
             tx.focus("input", false);
         })

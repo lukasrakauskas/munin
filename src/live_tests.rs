@@ -94,7 +94,7 @@ fn block_boundaries_whole_document_clipboard_and_ime_preserve_source() {
     });
     rt.frame(0.0);
     assert_eq!(rt.state.live.range.as_ref().unwrap().start, 7);
-    rt.ime(rune::Ime::Preedit("漢".into(), Some((3, 3))));
+    rt.ime(rune::Ime::Preedit("漢".into(), Some((3, 3)), Vec::new()));
     rt.frame(0.0);
     assert_eq!(rt.state.edit.text, "First\n\nŽąsis\n");
     rt.ime(rune::Ime::Commit("漢".into()));

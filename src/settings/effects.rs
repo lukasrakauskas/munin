@@ -48,7 +48,7 @@ pub fn layers(rect: [f32; 4], elapsed: f32, reduced: bool, seed: u32) -> Vec<FxL
 }
 #[derive(Default)]
 pub struct PairingFx {
-    resources: Option<(DeviceKey, wgpu::TextureFormat, FxRenderer)>,
+    resources: Option<(DeviceKey, rune::wgpu::TextureFormat, FxRenderer)>,
     sequence: Option<u64>,
     started: f64,
     running: bool,
@@ -106,19 +106,21 @@ impl Compositor<State> for PairingFx {
                 sources: &[],
             },
         );
-        let mut pass = f.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("pairing celebration"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: f.target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let mut pass = f
+            .encoder
+            .begin_render_pass(&rune::wgpu::RenderPassDescriptor {
+                label: Some("pairing celebration"),
+                color_attachments: &[Some(rune::wgpu::RenderPassColorAttachment {
+                    view: f.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: rune::wgpu::Operations {
+                        load: rune::wgpu::LoadOp::Load,
+                        store: rune::wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
         fx.draw_all(&mut pass, &layers, None);
     }
 }
@@ -132,7 +134,7 @@ mod tests {
         use rune::render::{Gpu, Offscreen, Renderer};
         use rune::{Env, Runtime};
         let gpu = Gpu::headless();
-        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let format = rune::wgpu::TextureFormat::Rgba8UnormSrgb;
         let target = Offscreen::with_format(&gpu.device, 1200, 800, format);
         let mut ui = Renderer::new(&gpu.device, format);
         let mut state = State::restore(None, None);
