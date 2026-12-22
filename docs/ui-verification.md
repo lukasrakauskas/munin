@@ -12,7 +12,9 @@ Rune details that this code depends on: link ranges in a text input use displaye
 
 ### Frame budget
 
-At 120 fps a frame has 8.33 ms. This test checks that p95 for typing and caret movement in a 100 kB note, and for fast scrolling and background updates in notes up to 500 kB, fits that budget. It measures CPU time without the GPU, and it is not part of the default run because the result depends on the computer:
+At 120 fps a frame has 8.33 ms. In notes above 8 kB the editor lays out only the blocks near the viewport and the carets. `outline.rs` splits the note into blocks that parse the same alone as in the note, and updates only the blocks around an edit. `visible.rs` measures the blocks and folds the others into spacers of the same height, so scrolling and jumps do not move. A block without a known height always stays visible. The complete note is laid out once after it opens or its width changes.
+
+This test checks that p95 for typing and caret movement is at most 1 ms in notes up to 100 kB, and that editing, fast scrolling and background updates fit a 120 fps frame in notes up to 1 MB. It measures CPU time without the GPU, and it is not part of the default run because the result depends on the computer:
 
 ```sh
 cargo test --release frame_tests -- --ignored --test-threads=1 --nocapture

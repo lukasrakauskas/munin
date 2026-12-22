@@ -87,7 +87,7 @@ fn is_literal(text: &str, byte: usize) -> bool {
         })
 }
 
-pub fn insert_newline(edit: &mut TextEdit) {
+pub fn insert_newline(edit: &mut TextEdit, near: Range<usize>) {
     let newline = if edit.text.contains("\r\n") {
         "\r\n"
     } else {
@@ -95,8 +95,11 @@ pub fn insert_newline(edit: &mut TextEdit) {
     };
     let (start, end) = edit.range();
     let line = line_at(&edit.text, start);
-    let found = prefix(&edit.text[line.clone()])
-        .filter(|found| start >= line.start + found.len && !is_literal(&edit.text, line.end));
+    let found = prefix(&edit.text[line.clone()]).filter(|found| {
+        start >= line.start + found.len && {
+            !is_literal(&edit.text[near.clone()], line.end - near.start)
+        }
+    });
     match found {
         Some(found)
             if start == end
@@ -177,7 +180,8 @@ mod tests {
         let caret = text.find('|').unwrap();
         let mut edit = TextEdit::new(text.replacen('|', "", 1));
         edit.set_caret(caret);
-        insert_newline(&mut edit);
+        let whole = 0..edit.text.len();
+        insert_newline(&mut edit, whole);
         let mut out = edit.text.to_string();
         out.insert(edit.focus, '|');
         out

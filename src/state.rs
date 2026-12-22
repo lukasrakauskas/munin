@@ -40,6 +40,7 @@ pub struct State {
     pub reading_width: f32,
     pub embed_heights: std::collections::HashMap<u64, f32>,
     pub embed_revision: u64,
+    pub visible: std::cell::RefCell<crate::visible::Visible>,
     pub theme: u8,
     pub dialog: Option<Dialog>,
     pub dialog_target: Option<PathBuf>,
@@ -72,6 +73,12 @@ struct Preferences {
 }
 
 impl State {
+    pub fn near(&mut self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let outline = &mut self.visible.get_mut().outline;
+        outline.sync(&self.edit.text);
+        outline.around(range)
+    }
+
     pub fn find_notes(&self, query: &str) -> Vec<PathBuf> {
         let paths = match self.index.snapshot() {
             Some(snapshot) => {
@@ -154,6 +161,7 @@ impl State {
             reading_width: 640.0,
             embed_heights: Default::default(),
             embed_revision: 0,
+            visible: Default::default(),
             theme: 0,
             dialog: None,
             dialog_target: None,

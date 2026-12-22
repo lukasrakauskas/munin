@@ -25,6 +25,7 @@ mod live;
 mod live_tests;
 mod markdown;
 mod navigation;
+mod outline;
 mod pins;
 mod recovery;
 mod replace;
@@ -39,6 +40,7 @@ mod tasks;
 mod theme;
 mod typing;
 mod ui;
+mod visible;
 use dialog::dismiss_dialog;
 use ui::view;
 #[cfg(test)]
@@ -148,6 +150,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    visible::poll(s, tx);
     let recovery_changed = s.recovery.poll();
     if s.recovery.pending.is_some() {
         return recovery_changed;

@@ -94,9 +94,11 @@ pub(super) fn header(s: &State, k: &Kit, leading: f32, trailing: f32) -> El {
 }
 
 pub(super) fn status(s: &State, k: &Kit) -> El {
-    let body = crate::frontmatter::range(&s.edit.text)
-        .map_or(s.edit.text.as_str(), |range| &s.edit.text[range.end..]);
-    let words = body.split_whitespace().count();
+    let words = {
+        let outline = &mut s.visible.borrow_mut().outline;
+        outline.sync(&s.edit.text);
+        outline.words()
+    };
     let has_error = visible_error(s).is_some();
     let status = if has_error {
         "Needs attention"
