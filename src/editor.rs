@@ -2,7 +2,7 @@ use crate::{
     decor::{self, Embed, Widget},
     state::State,
 };
-use rune::{Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text_input};
+use rune::{Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, memo, row, text_input};
 use rune_kit::Kit;
 use std::{
     collections::BTreeMap,
@@ -47,6 +47,7 @@ fn embed(s: &State, input: El, widget: &Widget, k: &Kit, width: f32, images: &Im
                         s.embed_heights.clear();
                     }
                     s.embed_heights.insert(id, rect[3]);
+                    s.embed_revision += 1;
                 } else {
                     tx.live_only();
                 }
@@ -138,16 +139,7 @@ fn enter_embed(s: &mut State, _: &mut Tx) {
     }
 }
 
-pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
-    let width = s.reading_width;
-    let images: Images = Rc::new(
-        s.workspace
-            .as_deref()
-            .zip(s.current.as_deref())
-            .map_or_else(Default::default, |(root, note)| {
-                s.attachment_preview.images(root, note, &s.edit.text)
-            }),
-    );
+fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
     let selection = s.edit.focused.then(|| {
         let (start, end) = s.edit.range();
         start..end
@@ -168,7 +160,6 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
         input = embed(s, input, widget, k, width, &images);
     }
     input = input
-        .span_styles(look.styles)
         .conceal(look.conceal)
         .replace_ranges(look.replace)
         .line_fills(look.fills)
@@ -186,6 +177,41 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
             input = input.link(link);
         }
     }
+    col().w_full().min_w(0.0).child(input)
+}
+
+pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
+    let width = s.reading_width;
+    let images: Images = Rc::new(
+        s.workspace
+            .as_deref()
+            .zip(s.current.as_deref())
+            .map_or_else(Default::default, |(root, note)| {
+                s.attachment_preview.images(root, note, &s.edit.text)
+            }),
+    );
+    let version = (
+        (
+            *blake3::hash(s.edit.text.as_bytes()).as_bytes(),
+            &s.workspace,
+            &s.current,
+        ),
+        (s.edit.anchor, s.edit.focus, s.edit.focused),
+        s.edit
+            .secondary_carets()
+            .map(|(anchor, focus, _)| (anchor, focus))
+            .collect::<Vec<_>>(),
+        s.edit
+            .preedit()
+            .map(|(text, cursor)| (text.to_owned(), cursor)),
+        (s.theme, cx.system_dark()),
+        (width.to_bits(), s.embed_revision),
+        images
+            .iter()
+            .map(|(url, image)| (url.clone(), image.id(), image.size().is_some()))
+            .collect::<Vec<_>>(),
+    );
+    let document = memo("document", version, || document(s, k, width, images));
     let content = row().w_full().px(GUTTER).py(32.0).child(
         col()
             .w_full()
@@ -198,7 +224,7 @@ pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
                     tx.live_only();
                 }
             })
-            .child(input),
+            .child(document),
     );
     let viewport = col()
         .key("editor-scroll")

@@ -9,6 +9,8 @@ mod editor;
 #[cfg(test)]
 mod entry_tests;
 mod export;
+#[cfg(test)]
+mod frame_tests;
 mod frontmatter;
 mod fs;
 mod history;
