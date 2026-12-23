@@ -1,3 +1,4 @@
+use crate::{outline::Outline, visible::Part};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use rune::{Color, LineFill, LineLayout, Link, Span, TextDecoration};
 use rune_kit::{Kit, syntax::SyntaxTheme};
@@ -41,6 +42,7 @@ pub struct Decorations {
     pub links: Vec<Link>,
     pub strikes: Vec<TextDecoration>,
     pub widgets: Vec<Widget>,
+    pub folds: Vec<(usize, f32)>,
 }
 
 struct Edit {
@@ -149,6 +151,7 @@ pub fn options() -> Options {
 
 struct Painter<'a> {
     source: &'a str,
+    base: usize,
     selection: Option<Range<usize>>,
     kit: &'a Kit,
     width: f32,
@@ -485,9 +488,12 @@ impl Painter<'_> {
                 .color(self.kit.c.text_muted),
         );
         self.out.links.push(
-            Link::new(block.start..opening.end, format!("copy:{}", block.start))
-                .role("button")
-                .label("Copy code"),
+            Link::new(
+                block.start..opening.end,
+                format!("copy:{}", self.base + block.start),
+            )
+            .role("button")
+            .label("Copy code"),
         );
         self.out.replace.push((block.start..opening.end, caption));
     }
@@ -577,9 +583,9 @@ impl Painter<'_> {
                     self.out.replace.push((face.clone(), "✓".into()));
                 }
                 self.inset(range.start, 5.0, 5.0 + (BOX - BODY) * CELL / BODY);
-                self.out
-                    .links
-                    .push(Link::new(face, format!("task:{}", check.start)).role("checkbox"));
+                self.out.links.push(
+                    Link::new(face, format!("task:{}", self.base + check.start)).role("checkbox"),
+                );
             }
             if done {
                 let end = self.line_at(check.end).end;
@@ -627,17 +633,104 @@ struct OpenLink {
     label: Option<Range<usize>>,
 }
 
+fn moved(range: &mut Range<usize>, by: usize) {
+    *range = range.start + by..range.end + by;
+}
+
+impl Decorations {
+    fn shift(&mut self, by: usize) {
+        for span in &mut self.spans {
+            (span.start, span.end) = (span.start + by as u32, span.end + by as u32);
+        }
+        for link in &mut self.links {
+            (link.start, link.end) = (link.start + by as u32, link.end + by as u32);
+        }
+        for range in self
+            .conceal
+            .iter_mut()
+            .chain(self.replace.iter_mut().map(|(range, _)| range))
+        {
+            moved(range, by);
+        }
+        for fill in &mut self.fills {
+            (fill.start, fill.end) = (fill.start + by as u32, fill.end + by as u32);
+        }
+        for strike in &mut self.strikes {
+            (strike.start, strike.end) = (strike.start + by as u32, strike.end + by as u32);
+        }
+        for widget in &mut self.widgets {
+            widget.at += by;
+            moved(&mut widget.source, by);
+        }
+    }
+
+    fn append(&mut self, mut other: Decorations) {
+        self.spans.append(&mut other.spans);
+        self.conceal.append(&mut other.conceal);
+        self.replace.append(&mut other.replace);
+        self.fills.append(&mut other.fills);
+        self.layouts.append(&mut other.layouts);
+        self.links.append(&mut other.links);
+        self.strikes.append(&mut other.strikes);
+        self.widgets.append(&mut other.widgets);
+    }
+}
+
+fn line_break_before(source: &str, at: usize) -> usize {
+    let line = &source[..at];
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line).len()
+}
+
 pub fn decorate(
     source: &str,
+    parts: &[Part],
     selection: Option<Range<usize>>,
     width: f32,
     kit: &Kit,
+    outline: &Outline,
+) -> Decorations {
+    let mut out = Decorations::default();
+    for (index, part) in parts.iter().enumerate() {
+        let Range { start, end } = part.range;
+        if let Some(height) = part.fold {
+            let at = line_break_before(source, start);
+            out.conceal.push(at..line_break_before(source, end));
+            out.folds.push((at, height));
+            out.layouts
+                .resize(out.layouts.len() + part.lines, LineLayout::default());
+            continue;
+        }
+        let selection = selection
+            .clone()
+            .filter(|range| range.start <= end && range.end >= start)
+            .map(|range| range.start.max(start) - start..range.end.min(end) - start);
+        let mut painted = paint(&source[start..end], start, selection, width, kit, outline);
+        if index + 1 < parts.len() {
+            painted.layouts.truncate(part.lines);
+        }
+        painted.shift(start);
+        out.append(painted);
+    }
+    out.place_links();
+    out.spans = flatten(out.spans);
+    out
+}
+
+fn paint(
+    source: &str,
+    base: usize,
+    selection: Option<Range<usize>>,
+    width: f32,
+    kit: &Kit,
+    outline: &Outline,
 ) -> Decorations {
     let lines: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
     let mut p = Painter {
         source,
+        base,
         selection,
         kit,
         width,
@@ -649,19 +742,17 @@ pub fn decorate(
         gaps: HashSet::new(),
         theme: None,
     };
-    let events: Vec<_> = Parser::new_ext(source, options())
-        .into_offset_iter()
-        .collect();
+    let events = crate::outline::parse(source, Some(outline));
     let mut lists = Vec::new();
     let mut quotes = 0;
-    let mut skip = None;
+    let mut skip: Option<Range<usize>> = None;
     let mut open: Option<OpenLink> = None;
     for (index, (event, range)) in events.iter().enumerate() {
-        if let Some(end) = skip {
-            if range.start < end {
-                continue;
-            }
-            skip = None;
+        if skip
+            .as_ref()
+            .is_some_and(|skip| skip.contains(&range.start))
+        {
+            continue;
         }
         if let Some(link) = &mut open
             && *range != link.range
@@ -740,15 +831,15 @@ pub fn decorate(
                     range.clone(),
                     matches!(link_type, LinkType::WikiLink { .. }),
                 );
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::Table(_)) => {
                 p.embed(range.clone(), Embed::Markdown, false);
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::MetadataBlock(_)) => {
                 p.embed(range.clone(), Embed::Properties, false);
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let language = match kind {
@@ -759,7 +850,7 @@ pub fn decorate(
                     pulldown_cmark::CodeBlockKind::Indented => None,
                 };
                 p.fence(range.clone(), language);
-                skip = Some(range.end);
+                skip = Some(range.clone());
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 p.quote(range.clone(), quotes);
@@ -799,8 +890,6 @@ pub fn decorate(
             p.out.links.push(Link::new(range, format!("tag:{tag}")));
         }
     }
-    p.out.place_links();
-    p.out.spans = flatten(p.out.spans);
     p.out
 }
 
@@ -825,25 +914,7 @@ pub fn code(source: &str, start: usize) -> Option<String> {
 }
 
 pub fn cross_embed(source: &str, from: usize, to: usize) -> Option<usize> {
-    let mut blocks = Parser::new_ext(source, options())
-        .into_offset_iter()
-        .filter_map(|(event, range)| {
-            let embedded = match &event {
-                Event::Start(Tag::Table(_) | Tag::MetadataBlock(_)) | Event::Rule => true,
-                Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info))) => {
-                    info.split_whitespace().next() == Some("mermaid")
-                }
-                Event::Start(Tag::Image { .. }) => {
-                    let start = source[..range.start].rfind('\n').map_or(0, |i| i + 1);
-                    let end = source[range.end..]
-                        .find('\n')
-                        .map_or(source.len(), |i| range.end + i);
-                    source[start..end].trim() == &source[range.clone()]
-                }
-                _ => false,
-            };
-            embedded.then(|| range.start..range.start + source[range].trim_end().len())
-        });
+    let mut blocks = crate::outline::embeds(source);
     if from < to {
         blocks
             .find(|block| from < block.start && to >= block.end)
@@ -867,6 +938,22 @@ pub fn cross_embed(source: &str, from: usize, to: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decorate(
+        source: &str,
+        selection: Option<Range<usize>>,
+        width: f32,
+        kit: &Kit,
+    ) -> Decorations {
+        let mut outline = Outline::default();
+        outline.sync(source);
+        let whole = Part {
+            range: 0..source.len(),
+            lines: 0,
+            fold: None,
+        };
+        super::decorate(source, &[whole], selection, width, kit, &outline)
+    }
     fn at<'a>(spans: &'a [Span], source: &str, needle: &str) -> Vec<&'a Span> {
         let index = source.find(needle).unwrap() as u32;
         spans
@@ -877,6 +964,70 @@ mod tests {
     fn spans(source: &str, dark: bool) -> Vec<Span> {
         decorate(source, None, 700.0, &Kit::neutral(dark)).spans
     }
+    #[test]
+    fn a_note_painted_in_parts_looks_the_same() {
+        let kit = Kit::neutral(false);
+        let mut random = crate::outline::tests::Random(0x1234_5678_9abc_def1);
+        for _ in 0..1000 {
+            let source = random.text(30);
+            let mut outline = Outline::default();
+            outline.sync(&source);
+            let mut caret = random.below(source.len() + 1);
+            while !source.is_char_boundary(caret) {
+                caret -= 1;
+            }
+            let selection = Some(caret..caret);
+            let mut start = 0;
+            let parts: Vec<Part> = outline
+                .blocks()
+                .iter()
+                .map(|block| {
+                    start += block.len;
+                    Part {
+                        range: start - block.len..start,
+                        lines: block.lines,
+                        fold: None,
+                    }
+                })
+                .collect();
+            let whole = decorate(&source, selection.clone(), 600.0, &kit);
+            let split = super::decorate(&source, &parts, selection, 600.0, &kit, &outline);
+            let shape = |look: &Decorations| {
+                format!(
+                    "{:?}",
+                    (
+                        &look.spans,
+                        look.edits()
+                            .iter()
+                            .map(|edit| (edit.range.clone(), edit.len))
+                            .collect::<Vec<_>>(),
+                        &look.fills,
+                        &look.layouts,
+                        &look.links,
+                        &look.strikes,
+                        look.widgets
+                            .iter()
+                            .map(|widget| (widget.at, widget.source.clone()))
+                            .collect::<Vec<_>>(),
+                    )
+                )
+            };
+            let (split, whole) = (shape(&split), shape(&whole));
+            let same = split
+                .bytes()
+                .zip(whole.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let near = same.saturating_sub(200);
+            assert!(
+                split == whole,
+                "{source:?} caret {caret}\n{}\n{}",
+                &split[near..(same + 200).min(split.len())],
+                &whole[near..(same + 200).min(whole.len())]
+            );
+        }
+    }
+
     #[test]
     fn front_matter_is_not_styled_as_heading_or_rule() {
         let source = "---\ntitle: Hello\ntags: [one, two]\n---\n\n# Real heading\n";

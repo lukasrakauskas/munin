@@ -30,14 +30,31 @@ fn p95(runtime: &mut Runtime<State>, mut step: impl FnMut(&mut Runtime<State>)) 
             start.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
+    let max = times.iter().copied().fold(0.0, f64::max);
     times.sort_by(f64::total_cmp);
+    print!("p50 {:.2} max {max:.2} ", times[times.len() / 2]);
     times[times.len() * 95 / 100]
+}
+
+fn settle(runtime: &mut Runtime<State>) {
+    for _ in 0..30 {
+        runtime.frame(FRAME);
+    }
+    let start = Instant::now();
+    runtime.update(crate::visible::measure);
+    runtime.frame(FRAME);
+    println!("measure: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
+    for _ in 0..30 {
+        runtime.frame(FRAME);
+    }
 }
 
 fn open(bytes: usize) -> (tempfile::TempDir, Runtime<State>) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("note.md"), note(bytes)).unwrap();
     let mut state = State::restore(Some(dir.path().into()), Some("note.md".into()));
+    let recovery = dir.path().join("recovery.json");
+    state.configure_recovery(recovery);
     state.edit.focused = true;
     state.edit.set_caret(20);
     let env = Env {
@@ -45,50 +62,57 @@ fn open(bytes: usize) -> (tempfile::TempDir, Runtime<State>) {
         scale: 2.0,
     };
     let mut runtime = Runtime::new(state, crate::view, (1200.0, 900.0), env);
-    for _ in 0..30 {
-        runtime.frame(FRAME);
-    }
+    settle(&mut runtime);
     (dir, runtime)
 }
 
 #[test]
 #[ignore = "timing test: cargo test --release frame_tests -- --ignored --test-threads=1 --nocapture"]
-fn editing_and_scrolling_fit_a_120_fps_frame() {
+fn editing_takes_1_ms_and_scrolling_fits_a_120_fps_frame() {
     let mut slow = Vec::new();
-    let mut check = |name: &str, ms: f64| {
-        println!("{name}: p95 {ms:.2} ms of {BUDGET_MS:.2} ms");
-        if ms > BUDGET_MS {
+    let mut check = |name: &str, budget: f64, ms: f64| {
+        println!("{name}: p95 {ms:.2} ms of {budget:.2} ms");
+        if ms > budget {
             slow.push(format!("{name}: {ms:.2} ms"));
         }
     };
-    let (_dir, mut runtime) = open(100_000);
-    check(
-        "typing, 100 kB",
-        p95(&mut runtime, |rt| rt.ime(Ime::Commit("x".into()))),
-    );
-    check(
-        "moving the caret, 100 kB",
-        p95(&mut runtime, |rt| {
-            rt.key(KeyEvent {
-                key: Key::Down,
-                mods: Default::default(),
-            });
-        }),
-    );
-    for bytes in [100_000, 500_000] {
+    for bytes in [20_000, 100_000, 500_000, 1_000_000] {
+        let kb = bytes / 1000;
+        let editing = if bytes <= 100_000 { 1.0 } else { BUDGET_MS };
+        let (_dir, mut runtime) = open(bytes);
+        check(
+            &format!("typing, {kb} kB"),
+            editing,
+            p95(&mut runtime, |rt| rt.ime(Ime::Commit("x".into()))),
+        );
+        check(
+            &format!("moving the caret, {kb} kB"),
+            editing,
+            p95(&mut runtime, |rt| {
+                rt.key(KeyEvent {
+                    key: Key::Down,
+                    mods: Default::default(),
+                });
+            }),
+        );
+    }
+    for bytes in [100_000, 500_000, 1_000_000] {
         let (_dir, mut runtime) = open(bytes);
         let kb = bytes / 1000;
         let height = runtime.presented("input").unwrap().0[3];
         check(
             &format!("fast scrolling, {kb} kB"),
+            BUDGET_MS,
             p95(&mut runtime, |rt| rt.wheel(700.0, 500.0, -900.0)),
         );
         check(
             &format!("scrolling through the whole note, {kb} kB"),
+            BUDGET_MS,
             p95(&mut runtime, |rt| rt.wheel(700.0, 500.0, -height / 60.0)),
         );
         check(
             &format!("background update, {kb} kB"),
+            BUDGET_MS,
             p95(&mut runtime, |rt| rt.update(|_, _| {})),
         );
     }

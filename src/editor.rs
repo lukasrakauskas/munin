@@ -107,7 +107,8 @@ fn input_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Enter && ev.mods == rune::Mods::default() {
-        crate::typing::insert_newline(&mut s.edit);
+        let near = s.near(s.edit.focus..s.edit.focus);
+        crate::typing::insert_newline(&mut s.edit, near);
         crate::live::changed(s, tx);
         return true;
     }
@@ -134,8 +135,11 @@ fn enter_embed(s: &mut State, _: &mut Tx) {
     let Some(from) = s.arrow_from.take() else {
         return;
     };
-    if let Some(caret) = decor::cross_embed(&s.edit.text, from, s.edit.focus) {
-        s.edit.set_caret(caret);
+    let to = s.edit.focus;
+    let near = s.near(from.min(to)..from.max(to));
+    let start = near.start;
+    if let Some(caret) = decor::cross_embed(&s.edit.text[near], from - start, to - start) {
+        s.edit.set_caret(start + caret);
     }
 }
 
@@ -144,7 +148,9 @@ fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
         let (start, end) = s.edit.range();
         start..end
     });
-    let look = decor::decorate(&s.edit.text, selection, width, k);
+    let visible = s.visible.borrow();
+    let parts = visible.parts(&s.edit);
+    let look = decor::decorate(&s.edit.text, &parts, selection, width, k, &visible.outline);
     let mut input = text_input(&s.edit, TextStyle::new(decor::BODY, 400.0).lh(decor::LINE))
         .key("input")
         .label("Markdown note")
@@ -156,6 +162,9 @@ fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
         .placeholder("Let your thoughts take shape…", k.c.text_muted)
         .wrap_anywhere()
         .on_edit(|s: &mut State| &mut s.edit);
+    for (at, height) in look.folds {
+        input = input.line_widget(at, height, el().w_full().h(height));
+    }
     for widget in &look.widgets {
         input = embed(s, input, widget, k, width, &images);
     }
@@ -182,17 +191,21 @@ fn document(s: &State, k: &Kit, width: f32, images: Images) -> El {
 
 pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
     let width = s.reading_width;
+    s.visible.borrow_mut().sync(&s.edit.text, width);
     let images: Images = Rc::new(
         s.workspace
             .as_deref()
             .zip(s.current.as_deref())
             .map_or_else(Default::default, |(root, note)| {
-                s.attachment_preview.images(root, note, &s.edit.text)
+                s.attachment_preview
+                    .images(root, note, &s.visible.borrow().outline.image_source())
             }),
     );
+    s.visible.borrow_mut().images_ready = images.values().all(|image| image.size().is_some());
     let version = (
         (
-            *blake3::hash(s.edit.text.as_bytes()).as_bytes(),
+            s.visible.borrow().outline.revision,
+            s.visible.borrow().revision,
             &s.workspace,
             &s.current,
         ),
@@ -220,6 +233,7 @@ pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
             .on_layout_tx(|s: &mut State, rect, tx| {
                 if (s.reading_width - rect[2]).abs() > 0.5 {
                     s.reading_width = rect[2].max(1.0);
+                    crate::visible::schedule(s, tx);
                 } else {
                     tx.live_only();
                 }
@@ -236,6 +250,7 @@ pub fn view(s: &State, k: &Kit, cx: &mut Cx<State>) -> El {
             stick_bottom: false,
         })
         .scroll_margin(24.0)
+        .on_scroll_offset_state(crate::visible::scrolled)
         .on_press(|s: &mut State, tx: &mut Tx| {
             if s.dialog.is_none() {
                 crate::live::focus(s);
