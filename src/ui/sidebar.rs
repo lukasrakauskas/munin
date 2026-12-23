@@ -141,7 +141,7 @@ pub(super) fn sidebar(s: &State, k: &Kit, controls_height: f32) -> El {
                 )
                 .child(
                     action(&glyphs::FOLDER, "Open workspace folder")
-                        .on_press_tx(|s: &mut State, tx| choose_folder(s, tx))
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| choose_folder(s, tx))
                         .build(k)
                         .key("open-workspace"),
                 ),

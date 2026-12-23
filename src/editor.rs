@@ -1,0 +1,223 @@
+use crate::{
+    decor::{self, Embed, Widget},
+    state::State,
+};
+use rune::{Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text_input};
+use rune_kit::Kit;
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
+
+const GUTTER: f32 = 40.0;
+const MAX_HEIGHTS: usize = 1024;
+
+type Images = Rc<BTreeMap<String, rune::Image>>;
+
+fn embed(s: &State, input: El, widget: &Widget, k: &Kit, width: f32, images: &Images) -> El {
+    let range = widget.source.clone();
+    if widget.kind == Embed::Rule {
+        return input.line_widget(
+            widget.at,
+            decor::LINE,
+            row()
+                .key(format!("rule-{}", range.start))
+                .w_full()
+                .items_center()
+                .on_press(move |s: &mut State, tx: &mut Tx| edit_at(s, range.start, tx))
+                .child(el().w_full().h(1.0).fill(k.c.border_base)),
+        );
+    }
+    let source = &s.edit.text[range.clone()];
+    let mut hasher = DefaultHasher::new();
+    (source, width.to_bits()).hash(&mut hasher);
+    let id = hasher.finish();
+    let child = col().child(
+        col()
+            .key(format!("embed-{}", range.start))
+            .w_full()
+            .min_w(0.0)
+            .pb(8.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| edit_at(s, range.start, tx))
+            .on_layout_tx(move |s: &mut State, rect, tx| {
+                let known = s.embed_heights.get(&id);
+                if known.is_none_or(|height| (height - rect[3]).abs() > 0.5) {
+                    if s.embed_heights.len() >= MAX_HEIGHTS {
+                        s.embed_heights.clear();
+                    }
+                    s.embed_heights.insert(id, rect[3]);
+                } else {
+                    tx.live_only();
+                }
+            })
+            .child(crate::markdown::reading(
+                source,
+                k,
+                width,
+                s.current.clone().unwrap_or_default(),
+                widget.source.clone(),
+                images.clone(),
+            )),
+    );
+    match s.embed_heights.get(&id) {
+        Some(height) => input.line_widget(widget.at, *height, child),
+        None => input.line_widget_auto(widget.at, child),
+    }
+}
+
+fn edit_at(s: &mut State, byte: usize, tx: &mut Tx) {
+    s.edit.set_caret(byte);
+    s.edit.focused = true;
+    tx.focus("input", false);
+}
+
+fn press_link(s: &mut State, id: &str, tx: &mut Tx) {
+    crate::live::blur(s);
+    if let Some(start) = id.strip_prefix("copy:") {
+        if let Some(code) = start
+            .parse()
+            .ok()
+            .and_then(|start| decor::code(&s.edit.text, start))
+        {
+            tx.copy(code);
+        }
+    } else if let Some(at) = id.strip_prefix("task:") {
+        if let Ok(at) = at.parse::<usize>() {
+            crate::tasks::toggle_at(s, at, tx);
+        }
+    } else if let Some(tag) = id.strip_prefix("tag:") {
+        crate::launcher::open_tag(s, tag);
+    } else {
+        crate::links::follow(s, id, tx);
+    }
+}
+
+fn input_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.arrow_from = None;
+    if s.edit.is_composing() {
+        return false;
+    }
+    if ev.key == Key::Escape && s.dialog.is_none() {
+        crate::live::blur(s);
+        return true;
+    }
+    if crate::key(s, ev, tx) {
+        return true;
+    }
+    if ev.key == Key::Enter && ev.mods == rune::Mods::default() {
+        crate::typing::insert_newline(&mut s.edit);
+        crate::live::changed(s, tx);
+        return true;
+    }
+    let shift = rune::Mods {
+        shift: true,
+        ..Default::default()
+    };
+    if ev.key == Key::Tab && (ev.mods == rune::Mods::default() || ev.mods == shift) {
+        let handled = crate::typing::indent(&mut s.edit, ev.mods.shift);
+        if handled {
+            crate::live::changed(s, tx);
+        }
+        return handled;
+    }
+    if ev.mods == rune::Mods::default()
+        && matches!(ev.key, Key::Up | Key::Down | Key::Left | Key::Right)
+    {
+        s.arrow_from = Some(s.edit.focus);
+    }
+    false
+}
+
+fn enter_embed(s: &mut State, _: &mut Tx) {
+    let Some(from) = s.arrow_from.take() else {
+        return;
+    };
+    if let Some(caret) = decor::cross_embed(&s.edit.text, from, s.edit.focus) {
+        s.edit.set_caret(caret);
+    }
+}
+
+pub fn view(s: &State, k: &Kit, _: &mut Cx<State>) -> El {
+    let width = s.reading_width;
+    let images: Images = Rc::new(
+        s.workspace
+            .as_deref()
+            .zip(s.current.as_deref())
+            .map_or_else(Default::default, |(root, note)| {
+                s.attachment_preview.images(root, note, &s.edit.text)
+            }),
+    );
+    let selection = s.edit.focused.then(|| {
+        let (start, end) = s.edit.range();
+        start..end
+    });
+    let look = decor::decorate(&s.edit.text, selection, width, k);
+    let mut input = text_input(&s.edit, TextStyle::new(decor::BODY, 400.0).lh(decor::LINE))
+        .key("input")
+        .label("Markdown note")
+        .w_full()
+        .min_w(0.0)
+        .min_h(decor::LINE)
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .placeholder("Let your thoughts take shape…", k.c.text_muted)
+        .wrap_anywhere()
+        .on_edit(|s: &mut State| &mut s.edit);
+    for widget in &look.widgets {
+        input = embed(s, input, widget, k, width, &images);
+    }
+    input = input
+        .span_styles(look.styles)
+        .conceal(look.conceal)
+        .replace_ranges(look.replace)
+        .line_fills(look.fills)
+        .line_layouts(look.layouts)
+        .text_decorations(look.strikes)
+        .decorations(look.spans)
+        .text_highlights(crate::live::scroll_targets(&s.edit))
+        .on_link(press_link)
+        .on_input_paste(crate::attachments::paste)
+        .on_input_key(input_key)
+        .on_input_selection(enter_embed)
+        .on_input_change(crate::live::changed);
+    if !s.edit.is_composing() {
+        for link in look.links {
+            input = input.link(link);
+        }
+    }
+    let content = row().w_full().px(GUTTER).py(32.0).child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .instant_changes()
+            .on_layout_tx(|s: &mut State, rect, tx| {
+                if (s.reading_width - rect[2]).abs() > 0.5 {
+                    s.reading_width = rect[2].max(1.0);
+                } else {
+                    tx.live_only();
+                }
+            })
+            .child(input),
+    );
+    let viewport = col()
+        .key("editor-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(k.c.page)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_margin(24.0)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            if s.dialog.is_none() {
+                crate::live::focus(s);
+                tx.focus("input", false);
+            }
+        })
+        .role("group")
+        .label("Live Markdown document")
+        .child(content);
+    s.navigation.watch_scroll(viewport)
+}

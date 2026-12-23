@@ -53,7 +53,7 @@ fn overview(s: &State, k: &Kit) -> El {
                 } else {
                     ButtonVariant::Submit
                 })
-                .on_press_tx(|s: &mut State, tx| {
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     toggle(s);
                     tx.wake_after(Duration::from_millis(100));
                 })
@@ -64,7 +64,7 @@ fn overview(s: &State, k: &Kit) -> El {
                 Button::new("Sync now")
                     .disabled(!enabled)
                     .variant(ButtonVariant::Neutral)
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         let r = crate::sync::sync_now(s);
                         result(s, r);
                         tx.wake_after(Duration::from_millis(100));
@@ -107,7 +107,7 @@ fn nearby(s: &State, k: &Kit) -> El {
     let mut body=section(k).key("nearby-settings").child(title("Nearby devices",k))
         .child(paragraph("On the same network? Turn on Nearby on both devices. Choose a device, compare the short fingerprint, and accept on both—no invitation to send.",k))
         .child(Button::new(if s.sync.nearby {"Stop nearby discovery"}else{"Find nearby devices"}).disabled(!s.sync.enabled()).variant(ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State,tx|{let r=s.sync.set_nearby(!s.sync.nearby);result(s,r);tx.wake_after(Duration::from_millis(100));}).build(k).key("sync-nearby-toggle"));
+            .on_press(|s: &mut State,tx: &mut rune::Tx|{let r=s.sync.set_nearby(!s.sync.nearby);result(s,r);tx.wake_after(Duration::from_millis(100));}).build(k).key("sync-nearby-toggle"));
     if s.sync.nearby {
         body=body.child(paragraph("Discoverable for up to 10 minutes. Only your device name, public key and direct addresses are announced on this network.",k));
         let peers: Vec<_> = s
@@ -157,7 +157,7 @@ fn nearby(s: &State, k: &Kit) -> El {
                                 Button::new("Connect")
                                     .disabled(pending || s.sync.pairing)
                                     .variant(ButtonVariant::Neutral)
-                                    .on_press_tx(move |s: &mut State, tx| {
+                                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                         let r = s.sync.connect_nearby(&connect);
                                         result(s, r);
                                         tx.wake_after(Duration::from_millis(100));
@@ -187,8 +187,8 @@ fn requests(s: &State, k: &Kit) -> El {
             .child(paragraph("Compare this fingerprint on both devices. Accept only if they match and you recognize the device. This shares the entire selected Markdown workspace and its history.",k))
             .child(paragraph(if answered {"Accepted here. Waiting for approval on the other device…".into()}else{format!("Request expires in {}s",request.expires.saturating_duration_since(std::time::Instant::now()).as_secs())},k))
             .child(row().w_full().gap(8.0)
-                .child(Button::new("Accept").disabled(answered).variant(ButtonVariant::Submit).on_press_tx(move |s: &mut State,tx|{let r=s.sync.decide(&accept,true);result(s,r);tx.wake_after(Duration::from_millis(100));}).build(k).key(format!("nearby-accept-{}",request.id)))
-                .child(Button::new("Decline").disabled(answered).variant(ButtonVariant::Ghost).on_press_tx(move |s: &mut State,tx|{let r=s.sync.decide(&decline,false);result(s,r);tx.wake_after(Duration::from_millis(100));}).build(k).key(format!("nearby-decline-{}",request.id)))))
+                .child(Button::new("Accept").disabled(answered).variant(ButtonVariant::Submit).on_press(move |s: &mut State,tx: &mut rune::Tx|{let r=s.sync.decide(&accept,true);result(s,r);tx.wake_after(Duration::from_millis(100));}).build(k).key(format!("nearby-accept-{}",request.id)))
+                .child(Button::new("Decline").disabled(answered).variant(ButtonVariant::Ghost).on_press(move |s: &mut State,tx: &mut rune::Tx|{let r=s.sync.decide(&decline,false);result(s,r);tx.wake_after(Duration::from_millis(100));}).build(k).key(format!("nearby-decline-{}",request.id)))))
     }
     body
 }
@@ -239,7 +239,7 @@ fn invitation(s: &State, k: &Kit) -> El {
                         Button::new("Copy invitation")
                             .icon(&glyphs::COPY)
                             .variant(ButtonVariant::Submit)
-                            .on_press_tx(move |_: &mut State, tx| {
+                            .on_press(move |_: &mut State, tx: &mut rune::Tx| {
                                 tx.copy_secret(code.clone(), Duration::from_secs(600));
                             })
                             .build(k)
@@ -260,7 +260,7 @@ fn invitation(s: &State, k: &Kit) -> El {
         body = body.child(
             Button::new("Create invitation")
                 .variant(ButtonVariant::Neutral)
-                .on_press_tx(|s: &mut State, tx| {
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     let r = s.sync.invite();
                     result(s, r);
                     tx.wake_after(Duration::from_millis(100));
@@ -292,7 +292,7 @@ fn invitation(s: &State, k: &Kit) -> El {
         })
         .disabled(s.sync.pair_input.text.trim().is_empty() || s.sync.pairing)
         .variant(ButtonVariant::Submit)
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             let r = s.sync.pair();
             result(s, r);
             tx.wake_after(Duration::from_millis(100));
@@ -408,7 +408,7 @@ fn diagnostics(s: &State, k: &Kit) -> El {
         .child(
             Button::new("Export diagnostics…")
                 .variant(ButtonVariant::Neutral)
-                .on_press_tx(crate::sync::diagnostics::begin_export)
+                .on_press(crate::sync::diagnostics::begin_export)
                 .build(k)
                 .key("sync-export-diagnostics"),
         );

@@ -6,15 +6,15 @@ A local Markdown workspace built with Rust, Rune and RuneKit. Your notes stay pl
 
 ## One document, live preview
 
-Headings, emphasis, lists, quotes, code, tables and Mermaid render directly in the editor. Click a block to reveal and edit its Markdown **in place**; the surrounding document stays rendered. Move to another block or press Escape to finish editing. There is no separate Write/Read pane or toolbar toggle.
+Each note is one continuous document. Headings, emphasis, lists, quotes, code, links and tasks are styled while you write, in the same field and with the same fonts that you read. There is no Write/Read switch and no block to open first.
 
 ![Live Markdown editing](docs/images/live-edit.png)
 
-Edits patch the exact source bytes, preserving surrounding whitespace, CRLF and Unicode. Undo works across blocks. Blank-line entry continues into a new live paragraph; boundary arrows move between blocks. Ctrl/Cmd+A exposes a full-document source selection surface for native copy, cut, paste and cross-block selection; Escape returns to live preview.
+Markdown marks such as `**` and `#` are hidden until the caret touches the text they belong to. Their space is always reserved, so showing them does not move the text. Link targets, tables, images, diagrams, rules and properties show their result, and show their source when the caret enters them. Images and Mermaid diagrams keep their preview below the source while you edit.
 
-This is native **block-level** live preview, not a complete clone of Obsidian/CodeMirror. Active blocks expose their Markdown syntax; tables and diagrams expose their source when edited. Reading arbitrary cross-block mouse selections is not a rich-text editing feature—use the full-document selection surface for those operations.
+Enter continues a list, task list or quote, and ends it on an empty item. Tab and Shift+Tab indent and outdent list items. Selection, copy, cut, paste and undo work across the whole note. Munin never rewrites the Markdown that you did not edit; whitespace, CRLF and Unicode stay as they are.
 
-Code previews include a **Copy** button for fenced and indented snippets, including snippets inside quotes/lists. It copies the displayed code without the fences and does not enter edit mode. [Code-copy preview](docs/images/markdown-copy-dark.png).
+Fenced code blocks have a **Copy** button, also inside quotes and lists. It copies the code without the fences and does not move the caret. [Code-copy preview](docs/images/markdown-copy-dark.png).
 
 Mermaid renders locally without JavaScript, a browser or network service. Unsupported diagram syntax stays readable as code. Remote images are not downloaded automatically. Click a rendered task checkbox to update its Markdown. Undo restores its previous state. Choose **Workspace tasks** in the launcher to find open tasks by text or note path, then select a task to jump to its marker.
 
@@ -24,7 +24,7 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 
 YAML front matter at the top of a note shows as a compact list of properties. Click it to edit the source. Add tags with `tags:` in the front matter or as `#tag` in the text; nested tags such as `#work/client` are supported.
 
-Choose **Find by tag…** in the launcher to list every tag and the number of notes that use it, then select a tag to see its notes. A parent tag also lists the notes of its nested tags. Click a tag in the properties for the same list.
+Choose **Find by tag…** in the launcher to list every tag and the number of notes that use it, then select a tag to see its notes. A parent tag also lists the notes of its nested tags. Click a tag in the properties or in the text for the same list.
 
 ## Image attachments
 
@@ -82,13 +82,13 @@ Choose **Export note as HTML…** in the launcher to save the current note as on
 | Ctrl/Cmd+S | Save |
 | Ctrl/Cmd+W | Close note |
 | Ctrl/Cmd+B / I | Toggle bold / italic |
-| Ctrl/Cmd+E | Edit / finish the current block in place |
+| Ctrl/Cmd+E | Start or stop editing the note |
 | Ctrl/Cmd+Shift+K | Delete current line |
 | Ctrl/Cmd+Backslash | Toggle left sidebar |
 | Ctrl/Cmd+Z | Undo |
 | Ctrl/Cmd+Shift+Z | Redo (Ctrl+Y also works on Windows/Linux) |
 
-Native clipboard and character/word/line selection shortcuts remain available. Ctrl+Home/End on Windows/Linux and Cmd+Up/Down on macOS navigate the document, not just the active block. Open the workspace folder with the sidebar folder button or the **Open workspace folder** palette action.
+Native clipboard and character/word/line selection shortcuts remain available. Ctrl+Home/End on Windows/Linux and Cmd+Up/Down on macOS go to the start or end of the note. Open the workspace folder with the sidebar folder button or the **Open workspace folder** palette action.
 
 ## Themes
 

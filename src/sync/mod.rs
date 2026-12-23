@@ -21,7 +21,6 @@ mod workspace;
 
 use crate::{
     dialog::{Dialog, start_dialog},
-    live,
     state::{State, path_id},
 };
 pub(crate) use network::Peer;
@@ -674,15 +673,10 @@ impl Sync {
             if s.edit.text != note.text {
                 let anchor = boundary(&note.text, s.edit.anchor);
                 let focus = boundary(&note.text, s.edit.focus);
-                let was_editing = s.live.range.is_some();
-                let focused = s.edit.focused || s.live.edit.focused;
+                let focused = s.edit.focused;
                 s.edit = TextEdit::new(&note.text);
                 s.edit.set_selection(anchor, focus);
                 s.edit.focused = focused && !s.settings;
-                s.live = live::LiveEditor::default();
-                if was_editing && focused && !s.settings && !s.launcher.open && s.dialog.is_none() {
-                    live::at(s, focus);
-                }
             }
             s.saved = note.text.clone();
             self.buffer = Some(BufferBase {
@@ -694,7 +688,6 @@ impl Sync {
         } else {
             s.current = None;
             s.edit = TextEdit::new("");
-            s.live = live::LiveEditor::default();
             s.saved.clear();
             self.buffer = None;
         }

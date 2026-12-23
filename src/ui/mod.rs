@@ -2,7 +2,6 @@ mod banners;
 mod dialog;
 mod note;
 mod sidebar;
-pub(super) use note::editor;
 
 use self::banners::{conflict_banner, recovery_prompt, sync_conflict_banner, visible_error};
 use self::note::{empty, header, status};
@@ -109,7 +108,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     pane = if s.history.is_some() {
         pane.child(super::history_ui::view(s, &k))
     } else if s.current.is_some() {
-        pane.child(super::live::view(s, &k, cx))
+        pane.child(super::editor::view(s, &k, cx))
             .child(status(s, &k))
     } else {
         pane.child(empty(s, &k))

@@ -525,18 +525,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 fn reload_open(s: &mut State, text: String, tx: &mut Tx) {
     let anchor = boundary(&text, s.edit.anchor);
     let focus = boundary(&text, s.edit.focus);
-    let was_full = s.live.full;
-    let was_editing = s.live.range.is_some();
-    let focused = s.edit.focused || s.live.edit.focused;
+    let focused = s.edit.focused;
     let offset = s.navigation.offset();
     s.edit = rune::TextEdit::new(&text);
     s.edit.set_selection(anchor, focus);
     s.edit.focused = focused && !s.settings;
-    s.live = crate::live::LiveEditor::default();
-    s.live.full = was_full;
-    if was_editing && focused && !s.settings && !s.launcher.open && s.dialog.is_none() {
-        crate::live::at(s, focus);
-    }
     s.saved = text;
     s.changed_at = None;
     crate::sync::capture(s);
@@ -548,7 +541,6 @@ fn close_missing(s: &mut State) {
     s.history = None;
     s.files.clear_selection();
     s.edit = rune::TextEdit::new("");
-    s.live = crate::live::LiveEditor::default();
     s.saved.clear();
     s.changed_at = None;
     crate::sync::capture(s);

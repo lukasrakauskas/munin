@@ -475,18 +475,10 @@ pub fn headings(source: &str) -> Vec<Heading> {
 }
 
 pub fn reveal(s: &mut State, at: usize, tx: &mut Tx) {
-    live::blur(s);
     s.edit.set_caret(at);
-    if let Some(range) = live::blocks(&s.edit.text)
-        .into_iter()
-        .find(|range| range.contains(&at))
-    {
-        let key = format!("live-block-{}", range.start);
-        tx.scroll_key_to(key.clone(), 16.0);
-        tx.focus(key, false);
-    } else {
-        tx.scroll_to_y("editor-scroll", 0.0);
-    }
+    live::focus(s);
+    tx.focus("input", false);
+    tx.scroll_key_to("editor-line", 16.0);
 }
 
 fn follow_resolved(
@@ -643,12 +635,10 @@ mod tests {
             rune::Env::new(false, 1.0),
         );
         runtime.update(|s, tx| {
-            live::whole(s, false);
             s.edit.set_selection(0, 4);
             crate::launcher::open(s, crate::launcher::Scope::Actions);
             s.launcher.query = rune::TextEdit::new("Insert link to note");
             crate::launcher::choose(s, 0, tx);
-            assert!(s.live.full);
             assert_eq!(s.edit.range(), (0, 4));
             s.launcher.query = rune::TextEdit::new("b.md");
             crate::launcher::choose(s, 0, tx);

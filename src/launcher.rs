@@ -57,7 +57,7 @@ pub struct ResultRow {
 }
 
 pub fn open(s: &mut State, scope: Scope) {
-    live::pause(s);
+    live::blur(s);
     s.context = None;
     s.dialog = None;
     s.dialog_target = None;
@@ -315,7 +315,7 @@ pub(crate) fn choose_target(s: &mut State, target: Target, tx: &mut Tx) {
             s.launcher.open = false;
             s.launcher.query.focused = false;
             crate::report(s, Ok(()));
-            live::at(s, 0);
+            live::focus(s);
             tx.scroll_to_y("editor-scroll", 0.0);
             tx.focus("input", false);
         }
@@ -384,7 +384,7 @@ fn open_hit(s: &mut State, hit: &Hit) -> std::io::Result<()> {
 fn jump(s: &mut State, range: Range<usize>, tx: &mut Tx) {
     close(s);
     s.edit.set_selection(range.start, range.end);
-    live::restore_selection(s);
+    live::focus(s);
     tx.scroll_key_to("editor-selection", 48.0);
     tx.focus("input", false);
 }
@@ -495,7 +495,7 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
                         ButtonVariant::GhostMuted
                     })
                     .disabled(scope == Scope::Workspace && s.workspace.is_none())
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         if s.launcher.scope == scope {
                             return;
                         }
@@ -633,7 +633,9 @@ pub fn mount(s: &State, k: &Kit, base: El) -> El {
             .child(text(result.hint).font(k.ty.small).color(k.c.text_muted));
         if result.enabled {
             item = item
-                .on_press_tx(move |s: &mut State, tx| choose_target(s, result.target.clone(), tx))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    choose_target(s, result.target.clone(), tx)
+                })
                 .role("option");
         } else {
             item = item.disabled(true).layer_opacity(0.45);

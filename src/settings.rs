@@ -62,7 +62,7 @@ pub fn open(s: &mut State) {
     s.launcher.open = false;
     s.launcher.query.focused = false;
     s.input.focused = false;
-    live::pause(s);
+    live::blur(s);
 }
 pub fn close(s: &mut State) {
     s.settings = false;
@@ -100,7 +100,7 @@ fn save_retention(s: &mut State) {
         s.retention_error = Some(error.to_string());
     }
 }
-fn paragraph(value: impl Into<String>, k: &Kit) -> El {
+fn paragraph(value: impl rune::IntoTextStr, k: &Kit) -> El {
     text(value)
         .w_full()
         .wrap_anywhere()
@@ -226,7 +226,7 @@ fn general(s: &State, k: &Kit) -> El {
                     .child(
                         Button::new("Open workspace folder…")
                             .variant(ButtonVariant::Neutral)
-                            .on_press_tx(crate::choose_folder)
+                            .on_press(crate::choose_folder)
                             .build(k)
                             .key("settings-open-workspace"),
                     ),
@@ -248,7 +248,7 @@ fn general(s: &State, k: &Kit) -> El {
                             Button::new("Export backup…")
                                 .variant(ButtonVariant::Neutral)
                                 .disabled(s.workspace.is_none())
-                                .on_press_tx(|s: &mut State, tx| {
+                                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                                     if s.settings {
                                         close(s);
                                     }
@@ -261,7 +261,7 @@ fn general(s: &State, k: &Kit) -> El {
                             Button::new("Restore backup…")
                                 .variant(ButtonVariant::Neutral)
                                 .disabled(s.workspace.is_none())
-                                .on_press_tx(|s: &mut State, tx| {
+                                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                                     if s.settings {
                                         close(s);
                                     }

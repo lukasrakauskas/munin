@@ -49,7 +49,7 @@ fn type_text(rt: &mut Runtime<State>, text: &str) {
 #[test]
 fn combined_palette_searches_commands_and_restores_editor_focus() {
     let (_dir, mut rt) = setup();
-    rt.update(|s, _| crate::live::at(s, 4));
+    rt.update(|s, _| s.edit.set_caret(4));
     rt.frame(0.0);
     chord(&mut rt, 'k', false);
     assert!(rt.find("command-palette-dialog").is_some());
@@ -123,8 +123,8 @@ fn palette_open_failure_preserves_dirty_buffer_and_displays_error() {
 fn obsidian_bold_italic_shortcuts_edit_source_not_sidebar() {
     let (_dir, mut rt) = setup();
     rt.update(|s, _| {
-        crate::live::at(s, 0);
-        s.live.edit.set_selection(0, 4);
+        s.edit.set_selection(0, 4);
+        crate::live::focus(s);
     });
     rt.frame(0.0);
     chord(&mut rt, 'b', false);
