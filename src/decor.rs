@@ -13,6 +13,7 @@ const SPACE: f32 = 4.5;
 const SPACE_TIGHTEN: f32 = 4.0;
 const CODE: f32 = 14.0;
 const CAPTION: f32 = 12.0;
+const BOX_PAD: f32 = 5.0;
 const BOX: f32 = 13.0;
 const CODE_INSET: f32 = 14.0;
 const HANG: f32 = 36.0;
@@ -527,6 +528,10 @@ impl Painter<'_> {
         }
     }
 
+    fn checkbox(&self, check: &Range<usize>) -> Link {
+        Link::new(check.clone(), format!("task:{}", self.base + check.start)).role("checkbox")
+    }
+
     fn item(&mut self, range: Range<usize>, ordered: bool, task: Option<(Range<usize>, bool)>) {
         let line = self.line_at(range.start);
         let text = &self.source[range.start..line.end];
@@ -559,8 +564,15 @@ impl Painter<'_> {
             self.cells(check.start..after, true);
             if self.touches(&(marker.start..check.end)) {
                 columns += after - check.start;
+                self.out.links.push(self.checkbox(&check));
             } else {
-                self.hide(marker.start..check.start + 1);
+                self.hide(marker.start..check.start);
+                self.out.spans.push(
+                    Span::new(check.start, check.start + 1)
+                        .mono()
+                        .size(BOX_PAD * BODY / CELL)
+                        .color(Color::TRANSPARENT),
+                );
                 self.cells(check.end - 1..after, false);
                 columns = indent + 1 + after - (check.end - 1);
                 let face = check.start + 1..check.end - 1;
@@ -582,10 +594,8 @@ impl Painter<'_> {
                 if done {
                     self.out.replace.push((face.clone(), "✓".into()));
                 }
-                self.inset(range.start, 5.0, 5.0 + (BOX - BODY) * CELL / BODY);
-                self.out.links.push(
-                    Link::new(face, format!("task:{}", self.base + check.start)).role("checkbox"),
-                );
+                self.inset(range.start, 0.0, BOX_PAD + (BOX - BODY) * CELL / BODY);
+                self.out.links.push(self.checkbox(&check));
             }
             if done {
                 let end = self.line_at(check.end).end;

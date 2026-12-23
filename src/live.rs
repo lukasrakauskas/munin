@@ -21,11 +21,16 @@ pub fn toggle(s: &mut State) {
 pub fn scroll_targets(edit: &TextEdit) -> Vec<rune::TextHighlight> {
     let (start, end) = edit.range();
     let line = edit.line_range(edit.line_of_byte(start));
-    [("editor-selection", start..end), ("editor-line", line)]
-        .into_iter()
-        .filter(|(_, range)| !range.is_empty())
-        .map(|(key, range)| rune::TextHighlight::new(range, rune::Color::TRANSPARENT).key(key))
-        .collect()
+    let next = edit.text[end..].chars().next().map_or(0, char::len_utf8);
+    [
+        ("editor-selection", start..end),
+        ("editor-line", line),
+        ("editor-caret", end..end + next),
+    ]
+    .into_iter()
+    .filter(|(_, range)| !range.is_empty())
+    .map(|(key, range)| rune::TextHighlight::new(range, rune::Color::TRANSPARENT).key(key))
+    .collect()
 }
 
 pub fn changed(s: &mut State, tx: &mut Tx) {
