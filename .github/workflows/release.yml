@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release.yml'
+      - 'packaging/**'
 
 concurrency:
   group: desktop-package-${{ github.ref }}
@@ -74,16 +75,143 @@ jobs:
           name: linux-x86_64
           path: munin-*.tar.gz*
 
+  macos:
+    name: macOS ${{ matrix.arch }}
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+            file_arch: arm64
+          - arch: x86_64
+            target: x86_64-apple-darwin
+            file_arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install macOS target
+        run: rustup target add "${{ matrix.target }}"
+      - name: Set package name
+        run: |
+          version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "PACKAGE=munin-v$version-macos-${{ matrix.arch }}" >> "$GITHUB_ENV"
+      - run: cargo build --locked --release --target "${{ matrix.target }}"
+      - name: Package macOS app
+        run: |
+          packaging/macos/bundle.sh "target/${{ matrix.target }}/release/munin" "$VERSION" target/bundle
+          ditto -c -k --keepParent target/bundle/Munin.app "$PACKAGE.zip"
+          shasum -a 256 "$PACKAGE.zip" > "$PACKAGE.zip.sha256"
+      - name: Check macOS package architecture
+        run: |
+          scratch=$(mktemp -d)
+          shasum -a 256 -c "$PACKAGE.zip.sha256"
+          ditto -x -k "$PACKAGE.zip" "$scratch"
+          archs=$(lipo -archs "$scratch/Munin.app/Contents/MacOS/munin")
+          test "$archs" = "${{ matrix.file_arch }}"
+      - name: Smoke-test packaged snapshot
+        continue-on-error: true
+        run: |
+          scratch=$(mktemp -d)
+          ditto -x -k "$PACKAGE.zip" "$scratch"
+          mkdir -p "$scratch/config"
+          HOME="$scratch/config" \
+            "$scratch/Munin.app/Contents/MacOS/munin" --snap "$scratch/launch.png" --size 900x600
+          test -s "$scratch/launch.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: munin-*.zip*
+
+  windows:
+    name: Windows x86-64
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set package name
+        shell: pwsh
+        run: |
+          $version = (cargo pkgid --locked) -replace '.*[#@]', ''
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo version $version"
+          }
+          "VERSION=$version" | Add-Content -Path $env:GITHUB_ENV
+          "PACKAGE=munin-v$version-windows-x86_64" | Add-Content -Path $env:GITHUB_ENV
+      - run: cargo build --locked --release
+      - name: Package Windows build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package -Force | Out-Null
+          Copy-Item target/release/munin.exe package/munin.exe
+          Compress-Archive -Path package/munin.exe -DestinationPath "$env:PACKAGE.zip" -Force
+          $hash = (Get-FileHash "$env:PACKAGE.zip" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$env:PACKAGE.zip.sha256", "$hash  $env:PACKAGE.zip`n", [Text.Encoding]::ASCII)
+      - name: Check Windows binary
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP ("win-check-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $line = (Get-Content "$env:PACKAGE.zip.sha256" -Raw).Trim()
+          $hash = $line.Substring(0, 64)
+          $actual = (Get-FileHash "$env:PACKAGE.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $hash) { throw "Checksum mismatch" }
+          Expand-Archive -Path "$env:PACKAGE.zip" -DestinationPath $scratch
+          $exe = Join-Path $scratch "munin.exe"
+          if (-not (Test-Path $exe -PathType Leaf)) { throw "munin.exe is missing" }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "munin.exe is not a PE file" }
+          $offset = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ($offset -lt 0 -or $offset + 4 -gt $bytes.Length) { throw "munin.exe has an invalid PE offset" }
+          if ($bytes[$offset] -ne 0x50 -or $bytes[$offset + 1] -ne 0x45 -or $bytes[$offset + 2] -ne 0 -or $bytes[$offset + 3] -ne 0) { throw "munin.exe has no PE header" }
+      - name: Smoke-test packaged snapshot
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP ("win-smoke-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          Expand-Archive -Path "$env:PACKAGE.zip" -DestinationPath $scratch
+          $config = Join-Path $scratch "config"
+          New-Item -ItemType Directory -Path $config | Out-Null
+          $env:APPDATA = $config
+          $env:LOCALAPPDATA = $config
+          $env:USERPROFILE = $config
+          $env:HOME = $config
+          $png = Join-Path $scratch "launch.png"
+          & (Join-Path $scratch "munin.exe") --snap $png --size 900x600
+          if ($LASTEXITCODE -ne 0) { throw "munin exited with $LASTEXITCODE" }
+          if (-not (Test-Path $png -PathType Leaf)) { throw "launch.png is missing" }
+          if ((Get-Item $png).Length -le 0) { throw "launch.png is empty" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: munin-*.zip*
+
   release:
     if: github.ref_type == 'tag'
-    needs: linux
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Verify release tag
+        run: |
+          version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+          test "$GITHUB_REF_NAME" = "v$version"
       - uses: actions/download-artifact@v4
         with:
-          name: linux-x86_64
+          pattern: '*'
+          merge-multiple: true
       - name: Stage release for native verification
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,10 +219,10 @@ jobs:
         run: |
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
             if [[ "$draft" == true ]]; then
-              gh release upload "$GITHUB_REF_NAME" --clobber munin-*.tar.gz*
+              gh release upload "$GITHUB_REF_NAME" --clobber munin-*.tar.gz* munin-*.zip*
             else
               echo "Release $GITHUB_REF_NAME has already been published."
             fi
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes munin-*.tar.gz*
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes munin-*.tar.gz* munin-*.zip*
           fi

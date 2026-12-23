@@ -1,5 +1,6 @@
 //! One action registry for the palette and Obsidian-aligned shortcuts.
 use crate::{
+    dialog::{Dialog, start_dialog},
     launcher::{self, Scope},
     live,
     state::State,
@@ -22,6 +23,7 @@ pub enum Action {
     Find,
     SearchWorkspace,
     WorkspaceTasks,
+    FindByTag,
     ReplaceWorkspace,
     Sidebar,
     Close,
@@ -39,6 +41,7 @@ pub enum Action {
     Image,
     CleanAttachments,
     ExportBackup,
+    ExportHtml,
     RestoreBackup,
     ResolveSyncConflicts,
     Checkbox,
@@ -82,6 +85,7 @@ impl Command {
             | Action::Refresh
             | Action::SearchWorkspace
             | Action::WorkspaceTasks
+            | Action::FindByTag
             | Action::RecentlyDeleted
             | Action::ReplaceWorkspace
             | Action::DailyNote
@@ -155,6 +159,12 @@ pub fn registry() -> Vec<Command> {
             "Workspace tasks",
             None,
             "open checkboxes todo checklist",
+        ),
+        (
+            FindByTag,
+            "Find by tag…",
+            None,
+            "tags hashtag label search filter notes",
         ),
         (
             ReplaceWorkspace,
@@ -248,6 +258,12 @@ pub fn registry() -> Vec<Command> {
             "Export workspace backup…",
             None,
             "save archive copy export notes images",
+        ),
+        (
+            ExportHtml,
+            "Export note as HTML…",
+            None,
+            "save html export pdf print",
         ),
         (
             RestoreBackup,
@@ -423,7 +439,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
     }
     match action {
         Settings => crate::settings::open(s),
-        NewNote => crate::start_dialog(s, "New note"),
+        NewNote => start_dialog(s, Dialog::NewNote),
         Pin | Unpin => {
             if let Some(path) = s.current.clone() {
                 crate::pins::toggle(s, &path);
@@ -435,15 +451,15 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         }
         DailyFolder => match crate::capture::daily_folder(s) {
             Ok(folder) => {
-                crate::start_dialog(s, "Daily notes folder");
+                start_dialog(s, Dialog::DailyNotesFolder);
                 s.input = rune::TextEdit::new(folder);
                 s.input.anchor = 0;
                 s.input.focused = true;
             }
             Err(err) => crate::report(s, Err(err)),
         },
-        TemplateNote => crate::start_dialog(s, "New note from template"),
-        NewFolder => crate::start_dialog(s, "New folder"),
+        TemplateNote => start_dialog(s, Dialog::NewNoteFromTemplate),
+        NewFolder => start_dialog(s, Dialog::NewFolder),
         Save => {
             let r = s.save();
             crate::report(s, r);
@@ -457,11 +473,12 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
             launcher::open(s, Scope::Tasks);
             s.launcher.search.schedule("", true, tx);
         }
+        FindByTag => launcher::open(s, Scope::Tags),
         ReplaceWorkspace => launcher::open(s, Scope::Replace),
         Sidebar => s.sidebar = !s.sidebar,
         Close => crate::close_note(s),
-        Rename => crate::start_dialog(s, "Rename note"),
-        Delete => crate::start_dialog(s, "Delete note"),
+        Rename => start_dialog(s, Dialog::RenameNote),
+        Delete => start_dialog(s, Dialog::DeleteNote),
         NoteHistory => crate::history_ui::open(s, crate::history::Kind::Revision),
         RecentlyDeleted => crate::history_ui::open(s, crate::history::Kind::Deleted),
         Bold => mutate(s, tx, |d| mark(d, "**")),
@@ -489,6 +506,7 @@ pub fn dispatch(s: &mut State, action: Action, tx: &mut Tx) {
         Image => crate::attachments::choose(s, tx),
         CleanAttachments => crate::attachments::start_cleanup(s),
         ExportBackup => crate::backup::begin_export(s, tx),
+        ExportHtml => crate::export::begin(s, tx),
         RestoreBackup => crate::backup::begin_restore(s, tx),
         ResolveSyncConflicts => crate::sync::open_conflict_review(s),
         DeleteLine => mutate(s, tx, |d| {

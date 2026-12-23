@@ -1,5 +1,9 @@
 //! Content-addressed image copies and workspace-relative Markdown references.
-use crate::{commands, state::State};
+use crate::{
+    commands,
+    dialog::{Dialog, start_dialog},
+    state::State,
+};
 use image::ImageDecoder;
 use pulldown_cmark::{Event, Parser, Tag};
 use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache, Tx, Waker};
@@ -246,7 +250,7 @@ fn verify_details(key: &str, bytes: &[u8]) -> io::Result<u64> {
     Ok(pixels)
 }
 
-fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     if !fs::metadata(path)?.is_file() {
         return Err(error("Select an image file"));
@@ -262,7 +266,7 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn image_path(root: &Path, key: &str, create: bool) -> io::Result<PathBuf> {
+pub(crate) fn image_path(root: &Path, key: &str, create: bool) -> io::Result<PathBuf> {
     if !valid_key(key) {
         return Err(error("Invalid attachment filename"));
     }
@@ -313,7 +317,7 @@ pub fn install(root: &Path, key: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn key_for(note: &Path, url: &str) -> Option<String> {
+pub(crate) fn key_for(note: &Path, url: &str) -> Option<String> {
     if url.contains(['\\', ':', '?', '#']) {
         return None;
     }
@@ -338,7 +342,7 @@ pub struct Cleanup {
 
 pub fn unused(root: &Path) -> io::Result<Vec<(String, u64)>> {
     let mut used = BTreeSet::new();
-    for note in crate::fs::scan_workspace(root)? {
+    for note in crate::fs::scan_workspace_all(root)? {
         let markdown = crate::fs::read_markdown(root, &note)?;
         used.extend(references(&note, &markdown).map(|(_, key)| key));
     }
@@ -371,7 +375,7 @@ pub fn start_cleanup(s: &mut State) {
             .ok_or_else(|| error("Open a workspace first"))?;
         let files = unused(root)?;
         let bytes = files.iter().map(|(_, size)| *size).sum();
-        crate::start_dialog(s, "Clean unused attachments");
+        start_dialog(s, Dialog::CleanUnusedAttachments);
         s.cleanup = Some(Cleanup { files, bytes });
         Ok(())
     })();
@@ -525,7 +529,7 @@ mod tests {
         );
         let mut state = State::restore(Some(root.path().into()), Some("note.md".into()));
         start_cleanup(&mut state);
-        assert_eq!(state.dialog, Some("Clean unused attachments"));
+        assert_eq!(state.dialog, Some(Dialog::CleanUnusedAttachments));
         assert_eq!(state.cleanup.as_ref().unwrap().files.len(), 1);
         cleanup(&mut state).unwrap();
         assert!(root.path().join(DIR).join(&used).exists());
@@ -546,6 +550,21 @@ mod tests {
                 .exists()
         );
         assert!(root.path().join(DIR).join(&used).exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_images_used_by_notes_in_ignored_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let (key, bytes) = test_png(64);
+        install(root.path(), &key, &bytes).unwrap();
+        assert_eq!(unused(root.path()).unwrap().len(), 1);
+        fs::create_dir(root.path().join("vendor")).unwrap();
+        fs::write(
+            root.path().join("vendor/note.md"),
+            format!("![Image](../{DIR}/{key})"),
+        )
+        .unwrap();
+        assert!(unused(root.path()).unwrap().is_empty());
     }
 
     #[cfg(unix)]

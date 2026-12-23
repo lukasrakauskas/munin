@@ -3,11 +3,15 @@ mod backup;
 mod capture;
 mod commands;
 mod context;
+mod dialog;
 #[cfg(test)]
 mod entry_tests;
+mod export;
+mod frontmatter;
 mod fs;
 mod history;
 mod history_ui;
+mod index;
 mod launcher;
 #[cfg(test)]
 mod launcher_tests;
@@ -26,9 +30,11 @@ mod state;
 mod sync;
 #[cfg(test)]
 mod sync_ui_tests;
+mod tags;
 mod tasks;
 mod theme;
 mod ui;
+use dialog::dismiss_dialog;
 use ui::view;
 #[cfg(test)]
 mod ui_tests;
@@ -92,7 +98,12 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
                 let mut next = State::restore(Some(path), None);
                 next.theme = s.theme;
                 next.sidebar = s.sidebar;
+                let _ = s.recovery.flush();
                 next.recovery = std::mem::take(&mut s.recovery);
+                next.attachment_preview = std::mem::take(&mut s.attachment_preview);
+                if let Some(waker) = s.index.waker() {
+                    next.index.setup(waker);
+                }
                 *s = next;
                 remember(s);
             }
@@ -100,98 +111,6 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
             Err(e) => s.error = Some(e.to_string()),
         },
     );
-}
-fn start_dialog(s: &mut State, mode: &'static str) {
-    s.dialog = Some(mode);
-    s.dialog_target = None;
-    s.cleanup = None;
-    s.restore = None;
-    s.conflict_selected = None;
-    s.context = None;
-    s.launcher.open = false;
-    s.launcher.query.focused = false;
-    live::pause(s);
-    s.input = TextEdit::new("");
-    s.input.focused = true;
-}
-fn dismiss_dialog(s: &mut State) {
-    s.dialog = None;
-    s.dialog_target = None;
-    s.cleanup = None;
-    s.restore = None;
-    s.conflict_selected = None;
-    s.input.focused = false;
-    live::focus(s);
-}
-fn submit(s: &mut State) {
-    let name = s.input.text.trim().to_owned();
-    let contextual_name = s
-        .dialog_target
-        .as_deref()
-        .unwrap_or_else(|| std::path::Path::new(""))
-        .join(&name);
-    let target = s.dialog_target.clone();
-    let r = match s.dialog {
-        Some("Daily notes folder") => capture::set_daily_folder(s, &name),
-        Some("Name the new note") => target
-            .as_deref()
-            .ok_or_else(|| std::io::Error::other("Select a Markdown template"))
-            .and_then(|template| capture::create_from_template(s, template, &name)),
-        Some("New note") => s.create_note(&contextual_name.to_string_lossy()),
-        Some("New folder") => s.create_folder(&contextual_name.to_string_lossy()),
-        Some("Rename entry") => target
-            .as_deref()
-            .ok_or_else(|| std::io::Error::other("No entry selected"))
-            .and_then(|p| s.rename_entry(p, &name)),
-        Some("Delete entry") => target
-            .as_deref()
-            .ok_or_else(|| std::io::Error::other("No entry selected"))
-            .and_then(|p| s.delete_entry(p)),
-        Some("Save a copy") => s.save_recovery_copy(&name),
-        Some("Discard unsaved edits") => s.discard_checkpoint(),
-        Some("Restore deleted note") | Some("Restore deleted folder") => s.restore_deleted(&name),
-        Some("Rename conflict copy") => {
-            if let Some(copy) = target.as_deref() {
-                let copy = copy.to_string_lossy();
-                conflict_rename_path(&name).and_then(|new_path| {
-                    crate::sync::resolve_conflict(
-                        s,
-                        &copy,
-                        crate::sync::ConflictResolution::Rename(new_path),
-                    )
-                })
-            } else {
-                Err(std::io::Error::other("No conflict copy selected"))
-            }
-        }
-        Some("Clear workspace history") => s.purge_history(),
-        Some("Clean unused attachments") => crate::attachments::cleanup(s),
-        Some("Restore workspace backup") => crate::backup::apply(s),
-        Some("Rename note") => s.rename_current(&name),
-        Some("Delete note") => s.delete_current(),
-        Some("Quick open") => match s.find_notes(&name).first() {
-            Some(path) => s.open_file(path),
-            None => Err(std::io::Error::other("No matching note")),
-        },
-        _ => Ok(()),
-    };
-    if r.is_ok() {
-        dismiss_dialog(s);
-    }
-    report(s, r);
-}
-fn conflict_rename_path(name: &str) -> std::io::Result<String> {
-    if name.is_empty() {
-        return Err(std::io::Error::other("Enter a name for the copy"));
-    }
-    let mut path = name.to_owned();
-    if !std::path::Path::new(&path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-    {
-        path.push_str(".md");
-    }
-    Ok(path)
 }
 fn close_note(s: &mut State) {
     match s.save() {
@@ -225,8 +144,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let recovery_changed = s.recovery.poll();
     if s.recovery.pending.is_some() {
-        return false;
+        return recovery_changed;
     }
     let was_conflicted = s.recovery.conflict;
     let sync_changed = if s.check_recovered_disk().is_ok() {
@@ -237,18 +157,31 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         false
     };
     let sync_changed = sync_changed || was_conflicted != s.recovery.conflict;
+    let index_changed = index::poll(s, tx);
     let search_changed = search::poll(s, clock, tx);
     let replace_changed = replace::poll(s, tx);
     if s.sync.enabled() {
-        return sync_changed || search_changed || replace_changed;
+        return recovery_changed
+            || sync_changed
+            || index_changed
+            || search_changed
+            || replace_changed;
     }
     let Some(when) = s.changed_at else {
-        return sync_changed || search_changed || replace_changed;
+        return recovery_changed
+            || sync_changed
+            || index_changed
+            || search_changed
+            || replace_changed;
     };
     let delay = Duration::from_millis(700);
     if when.elapsed() < delay {
         tx.wake_after(delay - when.elapsed());
-        return sync_changed || search_changed || replace_changed;
+        return recovery_changed
+            || sync_changed
+            || index_changed
+            || search_changed
+            || replace_changed;
     }
     s.changed_at = None;
     let r = s.save();
@@ -262,7 +195,11 @@ fn main() {
     let spec = AppSpec {
         on_key: Some(key),
         poll: Some(poll),
-        setup: Some(|s, waker| s.attachment_preview.setup(waker)),
+        setup: Some(|s, waker| {
+            s.recovery.setup(waker.clone());
+            s.index.setup(waker.clone());
+            s.attachment_preview.setup(waker);
+        }),
         ..AppSpec::new("Munin", (1000.0, 700.0), init, view)
     };
     App::new(spec)
@@ -272,11 +209,13 @@ fn main() {
                 && let Err(e) = s.save()
             {
                 s.checkpoint();
+                let _ = s.recovery.flush();
                 eprintln!("Munin: {e}");
                 if let Some(warning) = &s.recovery.warning {
                     eprintln!("Munin: {warning}");
                 }
             }
+            let _ = s.recovery.flush();
             remember(s);
         })
         .run();

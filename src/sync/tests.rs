@@ -733,3 +733,29 @@ fn diagnostic_events_are_logged_without_replacing_the_visible_error() {
     assert_eq!(sync.error.as_deref(), Some("Sync exchange failed: test"));
     assert_eq!(sync.diagnostic_log.len(), 2);
 }
+
+#[test]
+fn scan_and_materialize_keep_tracked_notes_in_hidden_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".hidden")).unwrap();
+    fs::write(dir.path().join(".hidden/note.md"), "tracked").unwrap();
+    fs::write(dir.path().join("visible.md"), "visible").unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.scan().unwrap();
+    assert!(
+        store.notes().unwrap().contains_key(".hidden/note.md"),
+        "sync must track notes in hidden folders"
+    );
+    store.materialize().unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".hidden/note.md")).unwrap(),
+        "tracked"
+    );
+    fs::write(dir.path().join(".hidden/note.md"), "edited").unwrap();
+    store.scan().unwrap();
+    store.materialize().unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".hidden/note.md")).unwrap(),
+        "edited"
+    );
+}

@@ -1,5 +1,10 @@
 //! Versioned workspace backup archives for local notes and managed images.
-use crate::{attachments, fs as workspace_fs, history, state::State};
+use crate::{
+    attachments,
+    dialog::{Dialog, start_dialog},
+    fs as workspace_fs, history,
+    state::State,
+};
 use rune::{FileDialogOptions, Tx};
 use std::{
     fs,
@@ -84,7 +89,7 @@ pub fn export(s: &mut State, destination: &Path) -> io::Result<()> {
         let mut hasher = blake3::Hasher::new();
         writer.write_all(MAGIC)?;
         hasher.update(MAGIC);
-        let notes = workspace_fs::scan_workspace(root)?;
+        let notes = workspace_fs::scan_workspace_all(root)?;
         if notes.len() > MAX_NOTES {
             return Err(error("Workspace has too many notes for a backup"));
         }
@@ -303,7 +308,7 @@ pub fn begin_restore(s: &mut State, tx: &mut Tx) {
         |s, answer, _| match answer {
             Ok(Some(path)) => match read(&path) {
                 Ok(plan) => {
-                    crate::start_dialog(s, "Restore workspace backup");
+                    start_dialog(s, Dialog::RestoreWorkspaceBackup);
                     s.restore = Some(plan);
                 }
                 Err(error) => s.error = Some(error.to_string()),

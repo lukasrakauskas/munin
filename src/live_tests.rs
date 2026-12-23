@@ -225,3 +225,40 @@ fn live_undo_crosses_blocks_without_losing_unicode_or_separators() {
     chord(&mut rt, 'z', true);
     assert_eq!(rt.state.edit.text, "First A\n\nŽąsis\n");
 }
+#[test]
+fn front_matter_renders_properties_and_editing_undo_preserves_exact_bytes() {
+    for (source, inserted) in [
+        (
+            "---\ntitle: \"Hello\"\ntags: [one, \"#two\"]\n---\n\nBody\n",
+            "---\ntitle: \"!Hello\"\ntags: [one, \"#two\"]\n---\n\nBody\n",
+        ),
+        (
+            "---\r\ntitle: \"Hello\"\r\ntags: [one, \"#two\"]\r\n---\r\n\r\nBody\r\n",
+            "---\r\ntitle: \"!Hello\"\r\ntags: [one, \"#two\"]\r\n---\r\n\r\nBody\r\n",
+        ),
+    ] {
+        let (_dir, mut rt) = runtime(source);
+        assert!(!rt.elements().iter().any(|e| e.role == "heading"));
+        for label in ["title", "Hello", "one", "two"] {
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(label)),
+                "missing {label}"
+            );
+        }
+        click(&mut rt, "live-block-0");
+        assert_eq!(rt.state.live.range, crate::frontmatter::range(source));
+        rt.update(|s, _| {
+            s.live
+                .edit
+                .set_caret(s.live.edit.text.find("Hello").unwrap())
+        });
+        rt.frame(0.0);
+        rt.ime(rune::Ime::Commit("!".into()));
+        rt.frame(0.0);
+        assert_eq!(rt.state.edit.text, inserted);
+        chord(&mut rt, 'z', false);
+        assert_eq!(rt.state.edit.text, source);
+    }
+}

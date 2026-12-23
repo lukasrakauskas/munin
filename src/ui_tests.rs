@@ -609,6 +609,17 @@ fn quick_open_long_results_fit_the_dialog() {
     let (dir, mut rt) = note_runtime("note", (720.0, 520.0), false);
     let name = format!("{}.md", "long name ".repeat(20));
     std::fs::write(dir.path().join(&name), "note").unwrap();
+    for _ in 0..200 {
+        if rt
+            .state
+            .index
+            .snapshot()
+            .is_some_and(|snapshot| snapshot.notes.contains_key(std::path::Path::new(&name)))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     click(&mut rt, "quick-open");
     let bounds = element(&rt, "command-palette-dialog").rect;
     let label = rt
@@ -694,4 +705,14 @@ fn status_reflects_words_and_unsaved_edits() {
         element(&rt, "save-status").text.as_deref(),
         Some("Unsaved changes")
     );
+}
+
+#[test]
+fn word_count_excludes_front_matter() {
+    let (_dir, rt) = note_runtime(
+        "---\ntitle: One two\n---\n\nThree words here\n",
+        (1000.0, 700.0),
+        false,
+    );
+    assert_eq!(element(&rt, "word-count").text.as_deref(), Some("3 words"));
 }

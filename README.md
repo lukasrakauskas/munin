@@ -20,6 +20,12 @@ Mermaid renders locally without JavaScript, a browser or network service. Unsupp
 
 [Dark live preview](docs/images/workspace-dark.png) · [Table editing](docs/images/live-table-edit.png) · [Narrow layout](docs/images/workspace-narrow.png) · [Sample note](docs/examples/rendered-note.md)
 
+## Properties and tags
+
+YAML front matter at the top of a note shows as a compact list of properties. Click it to edit the source. Add tags with `tags:` in the front matter or as `#tag` in the text; nested tags such as `#work/client` are supported.
+
+Choose **Find by tag…** in the launcher to list every tag and the number of notes that use it, then select a tag to see its notes. A parent tag also lists the notes of its nested tags. Click a tag in the properties for the same list.
+
 ## Image attachments
 
 Paste a screenshot into an open note or choose **Insert image…** from the launcher. Munin copies still PNG and JPEG images into `.munin-attachments/` and inserts a relative Markdown reference. Remote URLs are never downloaded. A broken-image icon and the alt text appear if the copy is missing or unreadable.
@@ -50,9 +56,15 @@ Save editable Markdown templates in the workspace's `Templates` folder. Choose *
 
 ## Note links
 
-Choose **Insert link to note** in the launcher to search workspace notes and insert a standard relative Markdown link. Links can include a heading fragment such as `#quick-start`. Choose **Backlinks** to open notes that link to the current path. When a note or folder is renamed, Munin updates affected relative links across the workspace and keeps the previous note text in **Note history**.
+Choose **Insert link to note** in the launcher to search workspace notes and insert a standard relative Markdown link. Links can include a heading fragment such as `#quick-start`. Wikilinks such as `[[Note]]`, `[[folder/Note#Heading]]` and `[[Note|label]]` also work. A name without a folder finds the note anywhere in the workspace.
+
+Choose **Backlinks** to open notes that link to the current path with either kind of link. When a note or folder is renamed, Munin updates affected links across the workspace and keeps the previous note text in **Note history**. If a note cannot be read or written, Munin updates the others and names the ones it skipped.
 
 Use **Back** and **Forward** in the launcher or Ctrl/Cmd+Alt+Left/Right to return to an earlier reading position. **Note outline** lists the current headings by level and jumps to the heading you select.
+
+## Export a note
+
+Choose **Export note as HTML…** in the launcher to save the current note as one HTML file with its images included. To make a PDF, open the file in a browser and print it.
 
 ## Shortcuts
 
@@ -92,11 +104,13 @@ Choose a palette in **Settings → General → Appearance**. Changes apply immed
 
 Right-click the sidebar or its entries for file/folder/workspace actions. Context actions target the clicked entry, not whichever note is active. Folder deletion is confirmation-gated: Munin moves the whole folder tree, including non-Markdown files, to **Recently deleted** as one recoverable entry. Restoring a folder brings back its nested folders and files; if the original path is occupied, Munin suggests a ` (restored)` path. The sidebar reserves native traffic-light space on macOS; hiding it moves header controls clear of the buttons, and fullscreen reclaims the space.
 
+The sidebar, search, links and sync skip hidden folders and the `node_modules`, `target` and `vendor` folders. Munin follows changes that other programs make to the workspace, with or without device sync.
+
 Changes save after a pause and before switching files. Munin checkpoints unsaved edits locally and offers to restore or discard them after an interruption. If the original file changed or disappeared, use **Review disk changes** and **Save a copy** to keep working. Workspace, current note and appearance are remembered. Launcher recents are session-local and update when notes are renamed.
 
 Open **Note history** from the launcher to preview, copy, or restore earlier Markdown. **Recently deleted** lets you restore deleted notes and folders to their original paths or choose new paths. Restored notes, folders, and revisions sync like ordinary changes when device sync is on.
 
-On each device, Munin keeps the latest 25 saved revisions per note path by default. In **Settings → Privacy**, you can keep from 1 to 500 revisions per note and choose how many deleted notes and folders to keep (0 keeps all, up to 10,000). Deleted copies stay until restored, pruned by the configured limit, or cleared. Use **Clear workspace history** to permanently remove saved revisions, deleted-note and folder copies, and archived unused attachments from this device; this also removes history the workspace had retained. Sync's merge history, device pairing, and other devices' local copies are stored separately.
+On each device, Munin keeps up to 25 saved revisions per note by default. The five most recent revisions always stay within that limit. Older ones are thinned to one for each ten minutes of the last day and one for each earlier day, so a long editing session does not push out last week's text. History follows a note when you rename it. In **Settings → Privacy**, you can keep from 1 to 500 revisions per note and choose how many deleted notes and folders to keep (0 keeps all, up to 10,000). Deleted copies stay until restored, pruned by the configured limit, or cleared. Use **Clear workspace history** to permanently remove saved revisions, deleted-note and folder copies, and archived unused attachments from this device; this also removes history the workspace had retained. Sync's merge history, device pairing, and other devices' local copies are stored separately.
 
 Use **Settings → General → Backup & restore**, or the launcher actions **Export workspace backup…** and **Restore workspace backup…**, to save or restore a portable `.munin-backup` archive. The archive contains Markdown notes and image attachments and has integrity checks. It excludes `.munin-sync` private state, so pairing and sync history stay local. Restore keeps notes that are not in the backup, replaces notes with matching paths, and keeps the previous text in **Note history**. A workspace backup is not a substitute for pairing when you want to move sync metadata to another device.
 
@@ -156,6 +170,10 @@ Replace `vVERSION` with the release tag. Use a graphical desktop session with a 
 ```sh
 sudo apt install libvulkan1 libxkbcommon0 libxkbcommon-x11-0 xdg-desktop-portal-gtk
 ```
+
+### macOS and Windows
+
+The release workflow also builds `munin-vVERSION-macos-aarch64.zip`, `munin-vVERSION-macos-x86_64.zip` and `munin-vVERSION-windows-x86_64.zip`, each with a SHA-256 checksum. They are listed on the Releases page after native verification. The builds are not notarized or signed with a publisher certificate, so macOS Gatekeeper and Windows SmartScreen show a warning at the first start.
 
 See the [desktop release checklist](docs/desktop-release.md) for platform verification.
 

@@ -341,7 +341,7 @@ fn palette_actions_leave_settings_before_opening_a_note_dialog() {
     });
     rt.frame(0.3);
     assert!(!rt.state.settings);
-    assert_eq!(rt.state.dialog, Some("New folder"));
+    assert_eq!(rt.state.dialog, Some(crate::dialog::Dialog::NewFolder));
     assert_eq!(rt.state.edit.text, "middle");
 }
 
@@ -528,7 +528,10 @@ fn sync_conflict_banner_reviews_and_merges_both_versions() {
     let copy_text = rt.state.sync.note_text(&conflict.copy).unwrap().to_owned();
     assert_ne!(original_text, copy_text);
     scroll_click(&mut rt, "review-sync-conflicts");
-    assert_eq!(rt.state.dialog, Some("Resolve sync conflict"));
+    assert_eq!(
+        rt.state.dialog,
+        Some(crate::dialog::Dialog::ResolveSyncConflict)
+    );
     assert_eq!(
         rt.state.conflict_selected.as_deref(),
         Some(conflict.copy.as_str())
@@ -561,9 +564,15 @@ fn settings_conflict_review_opens_rename_dialog_and_renames_copy() {
     click(&mut rt, "open-settings");
     scroll_click(&mut rt, "sync-review-conflicts");
     assert!(!rt.state.settings);
-    assert_eq!(rt.state.dialog, Some("Resolve sync conflict"));
+    assert_eq!(
+        rt.state.dialog,
+        Some(crate::dialog::Dialog::ResolveSyncConflict)
+    );
     scroll_click(&mut rt, "conflict-rename");
-    assert_eq!(rt.state.dialog, Some("Rename conflict copy"));
+    assert_eq!(
+        rt.state.dialog,
+        Some(crate::dialog::Dialog::RenameConflictCopy)
+    );
     assert_eq!(rt.state.input.text, "note (resolved).md");
     scroll_click(&mut rt, "confirm-dialog");
     rt.frame(0.2);

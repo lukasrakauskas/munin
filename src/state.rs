@@ -1,3 +1,4 @@
+use crate::dialog::Dialog;
 use crate::history::{self, Kind};
 use rune::TextEdit;
 use rune_kit::{FileNode, TreeModel};
@@ -38,7 +39,7 @@ pub struct State {
     pub viewport: (f32, f32),
     pub reading_width: f32,
     pub theme: u8,
-    pub dialog: Option<&'static str>,
+    pub dialog: Option<Dialog>,
     pub dialog_target: Option<PathBuf>,
     pub context: Option<Context>,
     pub input: TextEdit,
@@ -48,6 +49,9 @@ pub struct State {
     pub settings: bool,
     pub settings_tab: crate::settings::Tab,
     pub sync: crate::sync::Sync,
+    pub index: crate::index::Index,
+    pub(crate) applied_snapshot: Option<std::sync::Arc<crate::index::Snapshot>>,
+    pub(crate) min_index_version: u64,
     pub attachment_preview: crate::attachments::Preview,
     pub cleanup: Option<crate::attachments::Cleanup>,
     pub restore: Option<crate::backup::Plan>,
@@ -67,10 +71,21 @@ struct Preferences {
 
 impl State {
     pub fn find_notes(&self, query: &str) -> Vec<PathBuf> {
-        self.workspace
-            .as_deref()
-            .and_then(|root| crate::fs::scan_workspace(root).ok())
-            .unwrap_or_default()
+        let paths = match self.index.snapshot() {
+            Some(snapshot) => {
+                let mut paths: Vec<PathBuf> = snapshot.notes.keys().cloned().collect();
+                paths.extend(snapshot.unreadable.iter().cloned());
+                paths.sort();
+                paths.dedup();
+                paths
+            }
+            None => self
+                .workspace
+                .as_deref()
+                .and_then(|root| crate::fs::scan_workspace(root).ok())
+                .unwrap_or_default(),
+        };
+        paths
             .into_iter()
             .filter(|p| {
                 p.to_string_lossy()
@@ -110,6 +125,10 @@ impl State {
             .map(history::retention)
             .unwrap_or_default();
         let sync = crate::sync::Sync::load(workspace.as_deref());
+        let index = workspace
+            .as_deref()
+            .map(crate::index::Index::start)
+            .unwrap_or_default();
         let pin_path = workspace.as_deref().and_then(crate::pins::storage);
         let pins = pin_path.as_deref().map(crate::pins::load).transpose();
         let mut s = Self {
@@ -142,6 +161,9 @@ impl State {
             settings: false,
             settings_tab: crate::settings::Tab::default(),
             sync,
+            index,
+            applied_snapshot: None,
+            min_index_version: 0,
             attachment_preview: crate::attachments::Preview::default(),
             cleanup: None,
             restore: None,
@@ -150,7 +172,7 @@ impl State {
             retention_error: None,
             conflict_selected: None,
         };
-        let _ = s.refresh();
+        let _ = s.reload_tree();
         if let Some(file) = file {
             let _ = s.open_file(file);
         }
@@ -190,6 +212,25 @@ impl State {
             })?;
         }
         Ok(())
+    }
+    fn relocate_history(&self, source: &Path, destination: &Path, folder: bool) -> io::Result<()> {
+        let root = self
+            .workspace
+            .as_ref()
+            .ok_or_else(|| io::Error::other("No workspace"))?;
+        let result = if folder {
+            crate::fs::scan_workspace_all(&root.join(destination)).and_then(|notes| {
+                for note in notes {
+                    history::relocate(root, &source.join(&note), &destination.join(&note))?;
+                }
+                Ok(())
+            })
+        } else {
+            history::relocate(root, source, destination)
+        };
+        result.map_err(|err| {
+            io::Error::other(format!("Renamed entry, but could not move history: {err}"))
+        })
     }
     pub(crate) fn destination(&self, name: &str, markdown: bool) -> io::Result<PathBuf> {
         let path = Path::new(name);
@@ -322,6 +363,7 @@ impl State {
             }
         }
         let pins = self.rename_pins(entry, &relative);
+        let history = self.relocate_history(entry, &relative, folder);
         self.navigation.rename(entry, &relative);
         if let Some(suffix) = affected {
             self.current = Some(if suffix.as_os_str().is_empty() {
@@ -331,36 +373,51 @@ impl State {
             });
         }
         let links = self.rewrite_links_for_move(entry, &relative);
-        let refreshed = self.refresh().and(pins);
+        let refreshed = self.refresh().and(pins).and(history);
         links.and(refreshed)
     }
     fn rewrite_links_for_move(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         let root = self
             .workspace
-            .as_ref()
+            .clone()
             .ok_or_else(|| io::Error::other("No workspace"))?;
-        crate::links::rewrite_workspace_links(root, from, to)?;
-        let Some(current) = self.current.clone() else {
-            return Ok(());
-        };
-        let text = crate::fs::read_markdown(root, &current)?;
-        if text == self.saved && text == self.edit.text {
-            return Ok(());
-        }
-        let boundary = |mut byte: usize| {
-            byte = byte.min(text.len());
-            while !text.is_char_boundary(byte) {
-                byte -= 1;
+        let links = crate::links::rewrite_workspace_links(&root, from, to);
+        let refreshed: io::Result<()> = (|| {
+            let Some(current) = self.current.clone() else {
+                return Ok(());
+            };
+            let text = crate::fs::read_markdown(&root, &current)?;
+            if text == self.saved && text == self.edit.text {
+                return Ok(());
             }
-            byte
+            let boundary = |mut byte: usize| {
+                byte = byte.min(text.len());
+                while !text.is_char_boundary(byte) {
+                    byte -= 1;
+                }
+                byte
+            };
+            let anchor = boundary(self.edit.anchor);
+            let focus = boundary(self.edit.focus);
+            self.edit.text = text.clone();
+            self.edit.set_selection(anchor, focus);
+            self.saved = text;
+            self.live = crate::live::LiveEditor::default();
+            Ok(())
+        })();
+        let links = match links {
+            Ok((_, skipped)) if skipped.is_empty() => Ok(()),
+            Ok((_, skipped)) => Err(io::Error::other(format!(
+                "Could not update links in {}",
+                skipped
+                    .iter()
+                    .map(|(path, reason)| format!("{} ({reason})", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+            Err(err) => Err(err),
         };
-        let anchor = boundary(self.edit.anchor);
-        let focus = boundary(self.edit.focus);
-        self.edit.text = text.clone();
-        self.edit.set_selection(anchor, focus);
-        self.saved = text;
-        self.live = crate::live::LiveEditor::default();
-        Ok(())
+        links.and(refreshed)
     }
     pub fn delete_entry(&mut self, entry: &Path) -> io::Result<()> {
         crate::sync::settle(self)?;
@@ -415,10 +472,11 @@ impl State {
             }
         }
         let pins = self.rename_pins(&current, &rel);
+        let history = self.relocate_history(&current, &rel, false);
         self.navigation.rename(&current, &rel);
         self.current = Some(rel.clone());
         let links = self.rewrite_links_for_move(&current, &rel);
-        let refreshed = self.refresh().and(pins);
+        let refreshed = self.refresh().and(pins).and(history);
         links.and(refreshed)
     }
     pub fn delete_current(&mut self) -> io::Result<()> {
@@ -449,53 +507,140 @@ impl State {
         })
     }
     pub fn refresh(&mut self) -> io::Result<()> {
-        let mut tree = TreeModel::new().key("files");
-        fn visit(root: &Path, rel: &Path, tree: &mut TreeModel<FileNode<()>>) -> io::Result<()> {
-            let mut entries: Vec<_> =
-                std::fs::read_dir(root.join(rel))?.collect::<io::Result<_>>()?;
+        self.reload_tree()?;
+        if self.workspace.is_some() {
+            self.min_index_version = self.index.refresh();
+        }
+        Ok(())
+    }
+
+    fn reload_tree(&mut self) -> io::Result<()> {
+        fn visit(root: &Path, rel: &Path, out: &mut Vec<(PathBuf, bool)>) -> io::Result<()> {
+            let entries = match std::fs::read_dir(root.join(rel)) {
+                Ok(entries) => entries,
+                Err(_) if !rel.as_os_str().is_empty() => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
-                if e.file_name() == crate::sync::store::META
-                    || e.file_name() == crate::attachments::DIR
-                {
+                let name = e.file_name();
+                if name == crate::sync::store::META || name == crate::attachments::DIR {
                     continue;
                 }
-                let ty = e.file_type()?;
-                if !(ty.is_dir()
+                let Ok(ty) = e.file_type() else {
+                    continue;
+                };
+                let is_dir = ty.is_dir();
+                if !(is_dir
                     || ty.is_file()
-                        && e.path()
+                        && Path::new(&name)
                             .extension()
                             .is_some_and(|s| s.eq_ignore_ascii_case("md")))
                 {
                     continue;
                 }
-                let path = rel.join(e.file_name());
-                let id = path_id(&path);
-                let parent = (!rel.as_os_str().is_empty()).then(|| path_id(rel));
-                tree.insert(
-                    parent.as_deref(),
-                    id.clone(),
-                    FileNode {
-                        name: e.file_name().to_string_lossy().into_owned(),
-                        path: id,
-                        dir: ty.is_dir(),
-                        data: if ty.is_dir() { None } else { Some(()) },
-                    },
-                );
-                if ty.is_dir() {
-                    visit(root, &path, tree)?;
+                if crate::fs::ignored(&name, is_dir) {
+                    continue;
+                }
+                let path = rel.join(name);
+                out.push((path.clone(), is_dir));
+                if is_dir {
+                    visit(root, &path, out)?;
                 }
             }
             Ok(())
         }
+        let mut entries = Vec::new();
         if let Some(root) = &self.workspace {
-            visit(root, Path::new(""), &mut tree)?;
+            visit(root, Path::new(""), &mut entries)?;
+        }
+        if self.tree_matches(&entries) {
+            if let Some(path) = self.current.clone() {
+                self.select_active(&path);
+            }
+            return Ok(());
+        }
+        self.apply_tree(&entries);
+        Ok(())
+    }
+
+    fn tree_matches(&self, entries: &[(PathBuf, bool)]) -> bool {
+        self.files.len() == entries.len()
+            && entries.iter().all(|(path, is_dir)| {
+                self.files
+                    .get(&path_id(path))
+                    .is_some_and(|node| node.dir == *is_dir)
+            })
+    }
+
+    fn apply_tree(&mut self, entries: &[(PathBuf, bool)]) {
+        let mut expanded = Vec::new();
+        let mut selected = Vec::new();
+        let mut stack: Vec<String> = self.files.children(None).map(str::to_owned).collect();
+        while let Some(id) = stack.pop() {
+            if self.files.is_expanded(&id) {
+                expanded.push(id.clone());
+            }
+            if self.files.is_selected(&id) {
+                selected.push(id.clone());
+            }
+            stack.extend(self.files.children(Some(&id)).map(str::to_owned));
+        }
+        let mut tree = TreeModel::new().key("files");
+        for (path, is_dir) in entries {
+            let id = path_id(path);
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(path_id);
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            tree.insert(
+                parent.as_deref(),
+                id.clone(),
+                FileNode {
+                    name,
+                    path: id,
+                    dir: *is_dir,
+                    data: if *is_dir { None } else { Some(()) },
+                },
+            );
+        }
+        for id in expanded {
+            if tree.contains(&id) {
+                tree.set_expanded(&id, true);
+            }
+        }
+        for id in selected {
+            if tree.contains(&id) {
+                tree.select(&id);
+            }
         }
         self.files = tree;
         if let Some(path) = self.current.clone() {
             self.select_active(&path);
         }
-        Ok(())
+    }
+
+    pub(crate) fn update_tree_from_snapshot(&mut self, snapshot: &crate::index::Snapshot) -> bool {
+        let mut entries: Vec<(PathBuf, bool)> = snapshot
+            .folders
+            .iter()
+            .map(|path| (path.clone(), true))
+            .chain(snapshot.notes.keys().map(|path| (path.clone(), false)))
+            .chain(snapshot.unreadable.iter().map(|path| (path.clone(), false)))
+            .collect();
+        entries.sort();
+        entries.dedup();
+        if self.tree_matches(&entries) {
+            return false;
+        }
+        self.apply_tree(&entries);
+        true
     }
     pub(crate) fn select_active(&mut self, path: &Path) {
         let mut parent = path.parent();

@@ -20,6 +20,7 @@ mod tests;
 mod workspace;
 
 use crate::{
+    dialog::{Dialog, start_dialog},
     live,
     state::{State, path_id},
 };
@@ -786,7 +787,7 @@ pub fn open_conflict_review(s: &mut State) {
         s.conflict_selected = None;
         return;
     };
-    crate::start_dialog(s, "Resolve sync conflict");
+    start_dialog(s, Dialog::ResolveSyncConflict);
     s.conflict_selected = Some(copy);
 }
 
